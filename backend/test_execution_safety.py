@@ -149,19 +149,19 @@ class StressExecutionSafetyTests(unittest.TestCase):
         from zoneinfo import ZoneInfo
         from gb_backend.reliability.stress import StressObserver
         owner,account=uuid4(),uuid4()
-        key=namedtuple("Key","owner account")(owner,account)
+        key=namedtuple("Key","owner account provider")(owner,account,"groww")
         instrument=("NSE","CASH","1")
         revision="fixture-revision"
         lease=(revision,instrument,60,"bounded_diagnostic")
         stamp=int(datetime(2026,12,4,9,16,tzinfo=ZoneInfo("Asia/Kolkata")).timestamp()*1000)
         def bar(t,opening,high,low,close):
-            return dict(start_ms=t,source="fixture",segment="nse_cm",token="1",
+            return dict(start_ms=t,source="groww_sdk_snapshot",segment="nse_cm",token="1",
                         open=str(opening),high=str(high),low=str(low),close=str(close))
-        chart=dict(state="receiving",interval_seconds=60,instrument=list(instrument),
+        chart=dict(state="receiving",interval_seconds=60,mode="bounded_diagnostic",instrument=list(instrument),
                    chart=dict(current=bar(stamp,100,104,97,100),closed=[],
                               execution_eligible=False,generation=1))
         connection=Mock()
-        sessions=SimpleNamespace(lock=Lock(),sessions={key:lease},snapshot=Mock(return_value=chart))
+        sessions=SimpleNamespace(lock=Lock(),sessions={key:lease},revoked=set(),closed=False,snapshot=Mock(return_value=chart))
         auth=SimpleNamespace(chart_sessions=sessions,
             paper_worker_workspace=Mock(return_value=nullcontext(connection)),
             _chart_account=Mock(return_value={"groww_session":b"fixture","envelope":b"fixture"}),
@@ -196,6 +196,29 @@ class StressExecutionSafetyTests(unittest.TestCase):
             chart["chart"]["current"]["token"]="another"
             observer.cycle()
             connection.execute.assert_not_called()
+
+            # Source, mode and exact lease must remain authorized even for
+            # a synthetically critical move. Do not rely on dedup here.
+            chart["chart"]["current"]=bar(stamp,100,104,97,100)
+            chart["chart"]["closed"]=[]
+            chart["chart"]["current"]["source"]="wrong_provider"
+            observer.cycle();connection.execute.assert_not_called()
+            chart["chart"]["current"]["source"]="groww_sdk_snapshot"
+            chart["mode"]="strategy_run_observation"
+            observer.cycle();connection.execute.assert_not_called()
+            chart["mode"]="bounded_diagnostic"
+            sessions.revoked.add(key)
+            observer.cycle();connection.execute.assert_not_called()
+            sessions.revoked.clear()
+            sessions.snapshot.side_effect=lambda *a,**kw:(sessions.revoked.add(key),chart)[1]
+            observer.cycle();connection.execute.assert_not_called()
+            sessions.revoked.clear();sessions.snapshot.side_effect=None
+            sessions.snapshot.side_effect=lambda *a,**kw:(sessions.sessions.__setitem__(key,tuple(list(lease))),chart)[1]
+            observer.cycle();connection.execute.assert_not_called()
+            sessions.sessions[key]=lease;sessions.snapshot.side_effect=None
+            with patch("gb_backend.reliability.stress.time_ns",side_effect=[(stamp+1000)*1000000,(stamp+62000)*1000000]):
+                observer.cycle();connection.execute.assert_not_called()
+            observer.cycle();self.assertEqual(connection.execute.call_count,2)
 
     def test_explicit_policy_and_missing_stress_evidence(self):
         from gb_backend.workspace.execution import stress_gate

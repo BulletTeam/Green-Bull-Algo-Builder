@@ -354,38 +354,51 @@ class StressObserver:
             except Exception:LOG.warning("Retained index stress alerts unavailable")
         sessions=self.auth.chart_sessions
         with sessions.lock:
-            keys=list(sessions.sessions)
+            if sessions.closed:return
+            keys=[key for key,lease in sessions.sessions.items()
+                  if key.provider=="groww" and key not in sessions.revoked
+                  and lease[2]==60 and lease[3] in ("bounded_diagnostic","market_window_observation")]
             if not keys:return
             key=keys[self.cursor%len(keys)];self.cursor+=1
             lease=sessions.sessions[key]
         revision,instrument,interval,mode=lease
-        # Do not use run-bound chart sessions without revalidating the exact
-        # immutable run/account scope; this observer covers diagnostics only.
-        if interval!=60 or mode=="strategy_run_observation":return
+        # Only existing approved Groww diagnostic leases. Run-bound and
+        # foreign-provider observations cannot enter this notification lane.
         with self.auth.paper_worker_workspace(key.owner) as c:
             row=self.auth._chart_account(c,key.owner,key.account)
             if row is None:return
             if self.auth.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))!=revision:return
             snapshot=sessions.snapshot(key,revision,expected=lease)
+            if not isinstance(snapshot,dict) or snapshot.get("mode")!=mode:return
             evidence=evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=time_ns()//1000000,
                                        warning=self.warning,critical=self.critical)
-            if evidence["state"] not in ("normal","warning","critical"):return
+            if (evidence["state"] not in ("normal","warning","critical") or
+                    evidence.get("observation_source")!="groww_sdk_snapshot"):return
             scope=sha256(repr((key.owner,key.account,instrument,revision)).encode()).hexdigest()
             alerts=additional_alerts(evidence)
             if evidence["state"] in ("warning","critical"):
                 alerts.insert(0,dict(kind="primary",**{k:evidence[k] for k in
                     ("direction","state","return_pct","minutes","last_ms")}))
-            for alert in alerts:
-                bucket=alert["last_ms"]//300000
-                eid=diagnostic_event_id(scope,alert["kind"],bucket,alert["direction"],alert["state"])
-                threshold=evidence["critical_pct"] if alert["state"]=="critical" else evidence["warning_pct"]
-                msg=("Observed "+" ".join(instrument)+" "+alert["direction"]+" "+alert["kind"]+": "+
-                     alert["return_pct"]+"% / "+str(alert["minutes"])+" minute bucket(s); threshold "+
-                     threshold+"%; observation "+str(alert["last_ms"])+" ms UTC. Groww diagnostic; "+
-                     "alert only, market-wide and account exposure unverified.")
-                c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                    VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
-                    dict(u=key.owner,e=eid,s=alert["state"],m=msg))
+            if not alerts:return
+            # Snapshot validity is checked under its own registry lock, then
+            # the exact lease and time fence again at the write boundary.
+            # Hold it only for the bounded informational insert set.
+            with sessions.lock:
+                if (sessions.closed or key in sessions.revoked or
+                        sessions.sessions.get(key) is not lease):return
+                now=time_ns()//1000000
+                for alert in alerts:
+                    if not -2000<=now-alert["last_ms"]<MINUTE+2000:return
+                    bucket=alert["last_ms"]//300000
+                    eid=diagnostic_event_id(scope,alert["kind"],bucket,alert["direction"],alert["state"])
+                    threshold=evidence["critical_pct"] if alert["state"]=="critical" else evidence["warning_pct"]
+                    msg=("Observed "+" ".join(instrument)+" "+alert["direction"]+" "+alert["kind"]+": "+
+                         alert["return_pct"]+"% / "+str(alert["minutes"])+" minute bucket(s); threshold "+
+                         threshold+"%; observation "+str(alert["last_ms"])+" ms UTC. Groww diagnostic; "+
+                         "alert only, market-wide and account exposure unverified.")
+                    c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                        VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
+                        dict(u=key.owner,e=eid,s=alert["state"],m=msg))
 
     def _loop(self):
         while not self.stop.is_set():
