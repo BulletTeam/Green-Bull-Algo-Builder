@@ -13,16 +13,54 @@ COLUMNS = {
 }
 LIMIT_FIELDS=("Net","MarginUsed","CollateralValue")
 
-def reported_amount(item, fields, identity, *, nonnegative=False):
+def _book_scope(item, *, rows=True, require_complete=False, dhan=False):
+    """Classify normalized metadata without coercing absence or wrong types.
+
+    Kotak's bounded normalized pack has no per-book complete flag. Groww
+    pagination and Dhan's observed-book contract explicitly provide it.
+    Count/truncated are optional transport metadata, never a repair for
+    an incomplete source book.
+    """
+    if not isinstance(item,dict):return "unavailable"
+    if "applicable" in item:
+        if type(item["applicable"]) is not bool:return "invalid"
+        if item["applicable"] is False:
+            return "invalid" if item.get("ok") is True or item.get("state")=="observed" else "not_applicable"
+    if dhan:
+        if item.get("state")!="observed":return "unavailable"
+        if "ok" in item and item["ok"] is not True:return "invalid"
+    elif item.get("ok") is not True:return "unavailable"
+    partial=False
+    if "complete" in item:
+        if type(item["complete"]) is not bool:return "invalid"
+        partial=item["complete"] is False
+    elif require_complete:return "invalid"
+    if "truncated" in item:
+        if type(item["truncated"]) is not bool:return "invalid"
+        partial=partial or item["truncated"] is True
+    data=item.get("data")
+    if rows:
+        if not isinstance(data,list) or len(data)>10000 or any(not isinstance(row,dict) for row in data):
+            return "invalid"
+        if "count" in item:
+            count=item["count"]
+            if type(count) is not int or not 0<=count<=10000:return "invalid"
+            if count<len(data) or (count!=len(data) and item.get("truncated") is False):
+                return "invalid"
+            partial=partial or count>len(data)
+    elif not isinstance(data,dict) or "count" in item:
+        return "invalid"
+    return "partial" if partial else "reported"
+
+
+def reported_amount(item, fields, identity, *, nonnegative=False, require_complete=False, dhan=False):
     """Exact total of complete normalized report rows, not a live valuation."""
     unavailable={"state":"unavailable","value":None,"rows":None}
-    if not isinstance(item,dict):return unavailable
-    if item.get("applicable") is False:return dict(unavailable,state="not_applicable")
-    if item.get("ok") is not True:return unavailable
-    rows=item.get("data")
-    if (not isinstance(rows,list) or len(rows)>10000 or item.get("complete") is False
-            or item.get("truncated") is True or item.get("count",len(rows))!=len(rows)):
-        return dict(unavailable,state="incomplete")
+    scope=_book_scope(item,require_complete=require_complete,dhan=dhan)
+    if scope=="not_applicable":return dict(unavailable,state="not_applicable")
+    if scope!="reported":
+        return dict(unavailable,state="incomplete") if scope in ("partial","invalid") else unavailable
+    rows=item["data"]
     def amount(v):
         if type(v) not in (str,int) or len(str(v))>48:raise ValueError
         n=Decimal(v)
@@ -37,7 +75,9 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
         try:
             for row in rows:
                 key=tuple(row[k] for k in identity)
-                if any(not isinstance(k,str) or not k for k in key) or key in seen:raise ValueError
+                if (any(not isinstance(k,str) or not 1<=len(k)<=128 or k!=k.strip()
+                        or any(ord(ch)<32 for ch in k) for k in key) or key in seen):
+                    raise ValueError
                 seen.add(key)
                 value=Decimal(1)
                 for field in fields:value*=amount(row[field])
@@ -47,26 +87,49 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
         return {"state":"reported","value":format(total,"f"),"rows":len(rows)}
 
 
+def _provider(report):
+    provider=report.get("provider")
+    source=report.get("source")
+    known={"kotak":"kotak_account_observation","groww":"groww_account_observation",
+           "dhan":"dhan_account_observation"}
+    if provider is None and source==known["dhan"]:return "dhan"
+    if not isinstance(provider,str) or provider not in known:return None
+    if "source" in report and source!=known[provider]:return None
+    return provider
+
+
 def portfolio_totals(report):
-    books=report.get("reports",{})
+    if not isinstance(report,dict):report={}
+    books=report.get("reports")
+    if not isinstance(books,dict):books={}
+    provider=_provider(report)
+    verified=(report.get("account_independently_verified") is True if provider=="kotak" else
+              report.get("account_ucc_matched") is True if provider in ("groww","dhan") else False)
+    require_complete=provider in ("groww","dhan")
+    dhan=provider=="dhan"
+    def coverage(kind,item):
+        scope=_book_scope(item,rows=kind not in ("limits","margin"),
+                          require_complete=require_complete,dhan=dhan)
+        return scope if scope in ("not_applicable","reported","partial") else "unavailable"
     result={"source":"broker_report_rows","live":False,"account_total_pnl":None,
-            "execution_eligible":False,"account_identity_verified":report.get("account_ucc_matched") is True or report.get("account_independently_verified") is True,
-            "coverage":{k:("not_applicable" if isinstance(v,dict) and v.get("applicable") is False else
-                "unavailable" if not isinstance(v,dict) or v.get("ok") is not True else
-                "partial" if v.get("complete") is False or v.get("truncated") is True else "reported") for k,v in books.items()}}
-    if report.get("provider")=="groww" and report.get("account_ucc_matched") is True:
-        result["holding_cost"]=reported_amount(books.get("holdings"),("quantity","average_price"),("isin",),nonnegative=True)
+            "execution_eligible":False,"account_identity_verified":verified,
+            "coverage":{k:coverage(k,v) for k,v in books.items()} if provider else {}}
+    def total(name,kind,fields,identity,*,nonnegative=False):
+        tally=reported_amount(books.get(kind),fields,identity,nonnegative=nonnegative,
+                              require_complete=require_complete,dhan=dhan)
+        result[name]=tally
+        # A complete envelope is not enough if its required row evidence
+        # is malformed. Keep displayed proof coverage consistent with it.
+        if tally["state"]=="missing_or_invalid_evidence" and result["coverage"].get(kind)=="reported":
+            result["coverage"][kind]="unavailable"
+    if provider=="groww" and verified:
+        total("holding_cost","holdings",("quantity","average_price"),("isin",),nonnegative=True)
         for segment in ("cash","fno"):
-            result["realised_"+segment]=reported_amount(books.get("positions_"+segment),
-                ("realised_pnl",),("exchange","symbol","product"))
-    elif (report.get("provider")=="dhan" or report.get("source")=="dhan_account_observation") and report.get("account_ucc_matched") is True:
-        item=books.get("holdings",{})
-        normalized=dict(item,ok=item.get("state")=="observed" and item.get("complete") is True)
-        result["holding_cost"]=reported_amount(normalized,("quantity","average_price"),("isin","exchange","security_id"),nonnegative=True)
-        result["coverage"]={k:("reported" if isinstance(v,dict) and v.get("state")=="observed" and v.get("complete") is True else "partial" if isinstance(v,dict) and v.get("state")=="observed" else "unavailable") for k,v in books.items()}
-    elif report.get("provider")=="kotak":
-        result["holding_market_value"]=reported_amount(books.get("holdings"),("market_value",),
-            ("segment","symbol"),nonnegative=True)
+            total("realised_"+segment,"positions_"+segment,("realised_pnl",),("exchange","symbol","product"))
+    elif provider=="dhan" and verified:
+        total("holding_cost","holdings",("quantity","average_price"),("isin","exchange","security_id"),nonnegative=True)
+    elif provider=="kotak":
+        total("holding_market_value","holdings",("market_value",),("segment","symbol"),nonnegative=True)
     return result
 
 
@@ -74,37 +137,51 @@ def esc(value):
     return escape(str(value),quote=True)
 
 def render(report):
-    if report.get("provider")!="kotak" or report.get("live_orders_enabled") is not False:
+    if not isinstance(report,dict) or _provider(report)!="kotak" or report.get("live_orders_enabled") is not False:
         raise ValueError("Invalid read-only report")
+    totals=portfolio_totals(report)
+    books=report.get("reports") if isinstance(report.get("reports"),dict) else {}
+    complete=report.get("complete") is True and all(totals["coverage"].get(k)=="reported"
+                                                   for k in ("holdings","limits","positions","orders","trades"))
+    proof=("Account identity independently verified at broker session; not complete reconciliation."
+           if totals["account_identity_verified"] else "Account identity not independently verified.")
     parts=['<!doctype html><html lang="en"><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
            '<title>Green Bull | Kotak portfolio snapshot</title>',
            '<style>body{font:16px system-ui,sans-serif;background:#0c1911;color:#e5f4e8;margin:0;padding:18px}main{max-width:1000px;margin:auto}section{border:1px solid #405949;border-radius:12px;padding:14px;margin:16px 0}h1,h2{margin:8px 0}p{line-height:1.5}.scroll{overflow:auto}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:10px;border-bottom:1px solid #405949;white-space:nowrap}th{color:#9bc9a7}.warn{color:#ffd17d}</style>',
            '<main><h1>Green Bull · Kotak Neo</h1><p>Private read-only portfolio snapshot · No live orders</p>',
-           '<p>Fetched at '+esc(report["observed_at"])+' (UTC). Not a live feed or atomic broker snapshot. Account identity not independently verified.</p>',
-           '<p class="warn">'+("All five reports received." if report["complete"] else "Partial fetch — unavailable reports are not empty books.")+'</p>']
+           '<p>Fetched at '+esc(report.get("observed_at","Unavailable"))+' (UTC). Not a live feed or atomic broker snapshot. '+proof+'</p>',
+           '<p class="warn">'+("All five reports received." if complete else "Partial fetch — unavailable reports are not empty books.")+'</p>']
     for kind in ("holdings","limits","positions","orders","trades"):
         parts.append("<section><h2>"+esc(kind.title())+"</h2>")
-        item=report["reports"].get(kind)
-        if not item or not item.get("ok"):
-            parts.append('<p class="warn">Unavailable'+(" · "+esc(item.get("error","unknown")) if item else " · not requested")+"</p></section>")
+        item=books.get(kind)
+        if not isinstance(item,dict) or item.get("ok") is not True:
+            parts.append('<p class="warn">Unavailable'+(" · "+esc(item.get("error","unknown")) if isinstance(item,dict) else " · not requested")+"</p></section>")
             continue
-        rows=item["data"]
+        scope=_book_scope(item,rows=kind!="limits")
+        rows=item.get("data")
+        if (kind=="limits" and not isinstance(rows,dict) or kind!="limits" and
+                (not isinstance(rows,list) or len(rows)>10000 or any(not isinstance(row,dict) for row in rows))):
+            parts.append('<p class="warn">Unavailable: invalid report evidence.</p></section>')
+            continue
+        if scope!="reported" or totals["coverage"].get(kind)!="reported":
+            parts.append('<p class="warn">Partial or unqualified book; only returned data is shown.</p>')
         if kind=="limits":
             for key in LIMIT_FIELDS:
                 parts.append("<p>"+esc(key)+": "+("₹"+esc(rows[key]) if key in rows else "Unavailable")+"</p>")
         elif not rows:
-            parts.append("<p>No records returned.</p>")
+            parts.append("<p>No records returned.</p>" if scope=="reported" else
+                         "<p>Empty display is not evidence of an empty book.</p>")
         else:
             if kind=="holdings":
-                total=portfolio_totals(report)["holding_market_value"]
+                total=totals["holding_market_value"]
                 label="₹"+esc(total["value"]) if total["value"] is not None else "Unavailable"
                 parts.append("<p>Holdings returned: "+str(len(rows))+" · Reported market value sum: "+label+"</p>")
             cols=COLUMNS[kind]
             parts.append('<div class="scroll"><table><thead><tr>'+''.join("<th>"+esc(k.replace("_"," ").title())+"</th>" for k in cols)+"</tr></thead><tbody>")
             for row in rows:
-                parts.append("<tr>"+''.join("<td>"+esc(row[k])+"</td>" for k in cols)+"</tr>")
+                parts.append("<tr>"+''.join("<td>"+esc(row.get(k,"Unavailable"))+"</td>" for k in cols)+"</tr>")
             parts.append("</tbody></table></div>")
         parts.append("</section>")
     parts.append("</main></html>")
