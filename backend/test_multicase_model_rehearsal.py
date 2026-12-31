@@ -6,6 +6,8 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4,UUID
 import json
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
 import algo_builder as gb
 
 from gb_backend.execution.multicase_model_rehearsal import MulticaseModelRehearsal,_digest

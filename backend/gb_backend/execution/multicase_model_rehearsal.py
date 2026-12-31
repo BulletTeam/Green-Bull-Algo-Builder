@@ -243,7 +243,8 @@ class MulticaseModelRehearsal:
         return _canonical(dict(body=body,sha256=_digest(body)))
 
     @classmethod
-    def restore(cls,serialized,*,expected_owner,expected_account,expected_run,expected_revision,expected_scope_sha256):
+    def restore(cls,serialized,*,expected_owner,expected_account,expected_run,expected_revision,expected_scope_sha256,recover_pending=True):
+        if type(recover_pending) is not bool:raise ValueError("invalid synthetic reopen mode")
         if not isinstance(serialized,str) or len(serialized.encode())>MAX_JOURNAL_BYTES+200:
             raise ValueError("fixture journal capacity exceeded")
         envelope=json.loads(serialized);body=envelope["body"];scope=body["scope"]
@@ -264,7 +265,7 @@ class MulticaseModelRehearsal:
         # An interrupted synthetic acceptance may have unknown status; never
         # reserve it again on restart. Reconcile explicitly with fake evidence.
         for rid,r in list(inst._records.items()):
-            if r["state"] in ("accepted","partially_filled"):
+            if recover_pending and r["state"] in ("accepted","partially_filled"):
                 inst.record_synthetic(SimulationEvent(_uuid(scope["owner"]),_uuid(scope["account"]),_uuid(rid),
                     uuid5(_uuid(rid),"rehearsal_restart:"+str(r["version"])),r["version"],"unknown"))
         return inst
