@@ -10,6 +10,39 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"),"Node required for warm input lifecycle")
+    def test_quant_warm_input_lifecycle(self):
+        doc,_=quant_lab_preview_document()
+        start=doc.index("const quantWarm=(()=>{")
+        end=doc.index("\nconst quantResearch=",start)
+        fixture=r"""
+const assert=require('node:assert/strict');
+let uid='owner-a',actual='owner-a',gbQuantPage='home',cleared=0,now=100,queued=null;
+const document={hidden:false},navigator={onLine:true};
+const performance={now:()=>now};
+const setTimeout=(f,ms)=>{if(ms===1000)queued=f;return 1;},clearTimeout=()=>{};
+let duringAuth=null;
+const data={holdings:{source:'manual_unverified',items:[{symbol:'OWN'}]},watchlist:{items:[]}};
+const quantSession={account:()=>uid,request:async(path,{surface})=>({surface,outcome:'ready',data:surface==='builder'?{items:[]}:data})};
+const fetch=async()=>{if(duringAuth)duringAuth();return {ok:true,status:200,json:async()=>({uid:actual})};};
+const clearQuantSession=()=>{cleared++;};
+async function warm(){quantWarm.start({uid,watch:{state:'unavailable'}});await queued();}
+"""
+        checks=r"""
+(async()=>{
+ await warm();assert.deepEqual(await quantWarm.take('portfolio'),data);
+ assert.equal(await quantWarm.take('portfolio'),null);
+ await warm();quantWarm.invalidate('portfolio');assert.equal(await quantWarm.take('portfolio'),null);
+ await warm();duringAuth=()=>quantWarm.invalidate('portfolio');assert.equal(await quantWarm.take('portfolio'),null);duringAuth=null;
+ await warm();now+=12001;assert.equal(await quantWarm.take('portfolio'),null);
+ await warm();actual='owner-b';assert.equal(await quantWarm.take('portfolio'),null);assert.equal(cleared,1);actual=uid;
+ await warm();quantWarm.stop();assert.equal(await quantWarm.take('portfolio'),null);
+ await warm();document.hidden=true;assert.equal(await quantWarm.take('portfolio'),null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        out=subprocess.run(["node"],input=fixture+doc[start:end]+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+
     def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('id="quantBuilderBacktest">▶ Backtest',doc)
@@ -127,7 +160,35 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
         self.assertIn("'labs/engines'",allowlist)
         self.assertNotIn("options/depth",allowlist)
-        self.assertNotIn("options/history",allowlist)
+        for op in ("labs/options/history/expiries","labs/options/history/contracts","labs/options/history/read",
+                   "labs/options/history/snapshot","labs/replay/prepare","labs/replay/reopen"):
+            self.assertIn("'"+op+"'",allowlist)
+        self.assertIn("body?.account_id!==null",doc)
+        if shutil.which("node"):
+            session=doc[doc.index("const quantSession=(()=>{"):doc.index("return {request,account:()=>principal",doc.index("const quantSession=(()=>{"))]
+            end=doc.index("})();",doc.index("return {request,account:()=>principal",doc.index("const quantSession=(()=>{")))+len("})();")
+            session=doc[doc.index("const quantSession=(()=>{"):end]
+            fixture=r"""
+const assert=require('node:assert/strict'),calls=[];
+const fetch=async(path,args)=>{calls.push({path,args});return {status:200,ok:true,json:async()=>({live:false})};};
+const clearQuantSession=()=>{};
+"""
+            check=r"""
+(async()=>{
+ quantSession.enable('fixture-owner');
+ for(const path of ['expiries','contracts','read']) {
+   await quantSession.request('/api/workspace/labs/options/history/'+path,{account_id:null});
+   await assert.rejects(()=>quantSession.request('/api/workspace/labs/options/history/'+path,{account_id:'real-account'}),/central archive history only/);
+   await assert.rejects(()=>quantSession.request('/api/workspace/labs/options/history/'+path,{}),/central archive history only/);
+ }
+ await quantSession.request('/api/workspace/labs/options/history/snapshot',{expected_sha256:null});
+ await quantSession.request('/api/workspace/labs/replay/prepare',{});
+ await quantSession.request('/api/workspace/labs/replay/reopen',{});
+ assert.equal(calls.length,6);assert.ok(calls.every(x=>x.args.headers['X-GB-Principal']==='fixture-owner'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+            run=subprocess.run(["node","-"],input=fixture+session+check,text=True,capture_output=True,timeout=15)
+            self.assertEqual(run.returncode,0,run.stderr)
         self.assertNotIn("orders",allowlist)
 
     def test_fundamentals_uses_existing_native_view_and_atomic_archive(self):
@@ -190,6 +251,34 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn("['stock','mchart'].includes(gbQuantPage)",doc)
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for historical command rendering")
+    def test_mobile_historical_research_rendering_does_not_claim_builder_run(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("['research','risk','regime','structure','backtest','walkforward','levels','gaps']",doc)
+        self.assertIn("['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query'",doc)
+        start=doc.index("function gbRenderHistoricalResearch(host,r){")
+        end=doc.index("gbChatEl('gbForm').onsubmit",start)
+        check=r"""
+const assert=require('node:assert/strict'),rows=[];
+const node=(tag,text)=>String(text),host={append:(...items)=>rows.push(...items)};
+"""
+        assertions=r"""
+const safe={live:false,execution_eligible:false,point_in_time_verified:false,status:'insufficient_history'};
+gbRenderHistoricalResearch(host,{task:'backtest',validation:safe});
+assert(rows.some(x=>x.includes('Fixed-rule historical replay')));
+assert(rows.some(x=>x.includes('Not the saved Builder strategy')));
+assert(rows.some(x=>x.includes('No performance estimated')));
+assert.throws(()=>gbRenderHistoricalResearch(host,{task:'backtest',validation:{...safe,live:true}}),/Invalid historical/);
+rows.length=0;gbRenderHistoricalResearch(host,{task:'walkforward',walkforward:safe});
+assert(rows.includes('Chronological walk-forward'));
+rows.length=0;gbRenderHistoricalResearch(host,{task:'levels',levels_analysis:{state:'ok',levels:[{kind:'support',price:100,touches:2}]}});
+assert(rows.some(x=>x.includes('100')&&x.includes('2 observed')));
+rows.length=0;gbRenderHistoricalResearch(host,{task:'gaps',gap_analysis:{state:'ok',up:{n:8,state:'ok',fill_rate_pct:50,fill_rate_wilson_low_pct:21},down:{n:0,state:'insufficient'}}});
+assert(rows.includes('up filled %: 50'));assert(rows.some(x=>x.includes('Insufficient down')));
+"""
+        result=subprocess.run(["node"],input=check+doc[start:end]+assertions,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for visible report context contract")
     def test_copilot_reads_the_current_result_without_requiring_the_same_draft(self):

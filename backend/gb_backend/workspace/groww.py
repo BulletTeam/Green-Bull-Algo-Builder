@@ -105,6 +105,35 @@ class GrowwMixin:
         result=self._lab_historical_read(token,body['account_id'],read)
         return seal(result)
 
+    def lab_option_archive_snapshot(self,token,body):
+        """Exact central archive preview or privately persist the preview hash.
+        Never reads a broker account, client-authored market rows, or live feed.
+        """
+        import re,uuid
+        from gb_backend.database.derivative_reader import lab_session
+        from gb_backend.ai.option_archive_snapshot import prepare
+        from gb_backend.ai.research_evidence import canonical
+        expected=body["expected_sha256"]
+        if expected is not None and (not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected)):
+            raise ValueError("invalid archive snapshot digest")
+        with self.workspace(token) as (c,owner):pass
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        report=prepare(lab_session(self.market_reader,body["underlying"],body["expiry"],body["contracts"],body["day"],include_source_evidence=True))
+        raw,digest=canonical(report)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+            if expected is None:return dict(report=report,evidence_sha256=digest,live=False,execution_eligible=False)
+            if expected!=digest:raise Denied("research_changed_refresh")
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+            existing=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+            if existing is None:
+                if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                    raise Denied("research_library_full")
+                existing=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                    VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+        return dict(report_id=str(existing["report_id"]),evidence_sha256=digest,created_at=existing["created_at"].isoformat(),
+                    live=False,execution_eligible=False)
+
     def lab_option_depth(self,token,body):
         """Explicit owner-authorized research quote, never a live execution preflight."""
         from decimal import Decimal,InvalidOperation

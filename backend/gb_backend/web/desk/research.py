@@ -1,5 +1,5 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
-from . import lab_dock, setup_scan_view, index_archive_replay
+from . import lab_dock, setup_scan_view, index_archive_replay, option_archive_replay
 SCAN_HTML = """
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
@@ -9,7 +9,7 @@ SCAN_HTML = """
 """ + setup_scan_view.HTML + """
 </section>
 """
-DETAIL_HTML = """<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>""" + index_archive_replay.HTML
+DETAIL_HTML = """<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>""" + index_archive_replay.HTML + option_archive_replay.HTML
 
 INSTRUMENT_ANALYSIS_HTML = """
 <form id="labForm" class="instrument-research-controls"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
@@ -32,7 +32,7 @@ INSTRUMENT_ANALYSIS_HTML = """
 </div>
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
-<section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><label>Reopen retained minute checkpoint<input id="indexReplayImport" type="file" accept=".json,application/json"></label><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
+<section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><label>Reopen retained minute checkpoint<input id="indexReplayImport" type="file" accept=".json,application/json"></label><label>Reopen retained option checkpoint<input id="optionReplayImport" type="file" accept=".json,application/json"></label><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
 """
 
 WORKSPACE_HTML = lab_dock.HTML
@@ -425,7 +425,7 @@ const scanRowActions=[
 ANALYSIS_JS = """
 let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0,labShareRevision=0;
 function clearLab(reset=false){
- indexReplayReset();
+ indexReplayReset();if(typeof optionReplayReset==='function')optionReplayReset();
  if(reset){clearScan();clearDock();resetSetupScan();}
  labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
  $('labEvidence').hidden=true;$('labEvidenceStatus').textContent='';$('labEvidenceViews').replaceChildren();$('labSave').disabled=true;$('labExport').disabled=true;
@@ -548,7 +548,7 @@ $('labExport').onclick=async()=>{
 };
 async function refreshResearchLibrary(){
  if(!researchViewActive())return;
- indexReplayReset();
+ indexReplayReset();if(typeof optionReplayReset==='function')optionReplayReset();
  const gen=epoch,rev=++labLibraryRevision;$('labLibraryRefresh').disabled=true;
  try{
   const r=await api('/api/workspace/research/library');if(gen!==epoch||rev!==labLibraryRevision||!researchViewActive())return;
@@ -577,12 +577,19 @@ async function refreshResearchLibrary(){
      const report=await exactLabRead(saved,item,item);if(!current())return;
      $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
      $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
-        node('p',report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
+        node('p',report.snapshot_kind==='option_archive_snapshot_v1'?report.timeline.length+' shared observed minutes · '+report.series.length+' exact option contracts':report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
      const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
      if(!$('labDetail').open)$('labDetail').showModal();
     }catch(e){if(current())$('labLibraryStatus').textContent=e.message;}
     finally{view.disabled=false;}
    };
+   if(item.exchange==='OPTION_ARCHIVE'&&item.timeframe==='intraday'){
+    const replay=node('button','Replay retained option session');replay.type='button';replay.onclick=async()=>{
+     const selection=labRequest,current=()=>gen===epoch&&rev===labLibraryRevision&&selection===labRequest&&row.isConnected&&researchViewActive();
+     if(!current())return;replay.disabled=true;
+     try{await optionReplayOpenItem(item,current);}finally{replay.disabled=false;}
+    };row.append(replay);
+   }
    if(item.exchange==='INDEX'&&item.timeframe==='intraday'){
     const replay=node('button','Replay retained minutes');replay.type='button';replay.onclick=async()=>{
      const selection=labRequest,current=()=>gen===epoch&&rev===labLibraryRevision&&selection===labRequest&&row.isConnected&&researchViewActive();
@@ -892,7 +899,7 @@ $('labForm').onsubmit=async event=>{
   renderLab(r);
  }catch(error){if(request===labRequest&&gen===epoch){clearLab();$('labStatus').textContent=error.message;}}
 };
-""" + lab_dock.JS + index_archive_replay.JS
+""" + lab_dock.JS + index_archive_replay.JS + option_archive_replay.JS
 
 JS = """
 const researchViewActive=()=>!$('workspace').hidden;
@@ -909,4 +916,4 @@ $('researchLabOpen').onclick=()=>openCurrentInstrumentResearch();
 $('researchAISwing').onclick=()=>openCurrentInstrumentResearch('daily');
 $('researchAILong').onclick=()=>openCurrentInstrumentResearch('weekly');
 """
-CSS += lab_dock.CSS + index_archive_replay.CSS
+CSS += lab_dock.CSS + index_archive_replay.CSS + option_archive_replay.CSS
