@@ -148,6 +148,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#auth")).to_be_visible()
         expect(p.locator("#quantNav")).to_be_hidden()
         expect(p.locator("#gbQuickBar")).to_be_hidden()
+        expect(p.locator("#quantNoticeBell")).to_be_hidden()
+        expect(p.locator("#quantUnreadBadge")).to_have_text("?")
         expect(p.locator("#t-scan")).to_be_hidden()
         assert p.url==url
 
@@ -425,6 +427,55 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#quantChartOpen").click()
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
+        advanced=p.locator("#quantAdvancedResearchCard")
+        research_requests=[]
+        def track_chart_research(req):
+            if '/api/workspace/labs/equation' in req.url or '/api/workspace/labs/options/history/' in req.url:research_requests.append(req.url)
+        p.on("request",track_chart_research)
+        advanced.get_by_role("button",name="Open chart research",exact=True).click()
+        expect(advanced).to_contain_text("Selected NSE:FIXTUREB")
+        assert not research_requests,"opening chart research implicitly requested data"
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as one:
+            advanced.get_by_role("button",name="Calculate market equation",exact=True).click()
+        assert one.value.ok and one.value.json()["instruments"]==["NSE:FIXTUREB"]
+        expect(advanced.get_by_role("img",name="Exact-date derived price series",exact=True)).to_be_visible()
+        advanced.get_by_label("Chart comparison symbol",exact=True).fill("FIXTUREA")
+        advanced.get_by_role("button",name="Find chart comparison members",exact=True).click()
+        advanced.get_by_role("button",name="Add chart member FIXTUREA",exact=True).click()
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as pair:
+            advanced.get_by_role("button",name="Calculate market equation",exact=True).click()
+        assert pair.value.ok and pair.value.json()["instruments"]==["NSE:FIXTUREB","NSE:FIXTUREA"]
+        assert pair.value.json()["common_days"]==0
+        expect(advanced).to_contain_text("No paired values available")
+        expect(advanced.get_by_role("img",name="Exact-date derived price series",exact=True)).to_have_count(0)
+        # Central PG fixture has an exact paired BANKNIFTY archive; no provider transport.
+        advanced.get_by_label("Chart research view",exact=True).select_option("straddle_chart")
+        advanced.get_by_label("Historical data source",exact=True).select_option("archive")
+        advanced.get_by_label("Underlying",exact=True).select_option("BANKNIFTY")
+        advanced.get_by_label("Expiry year",exact=True).fill("2026")
+        advanced.get_by_label("Expiry month",exact=True).fill("11")
+        advanced.get_by_role("button",name="Load historical expiries",exact=True).click()
+        advanced.get_by_label("Listed expiry",exact=True).select_option("2026-11-27")
+        advanced.get_by_label("Strike prefix",exact=True).fill("24000")
+        advanced.get_by_role("button",name="Load listed contracts",exact=True).click()
+        advanced.get_by_label("BANKNIFTY 24000 CE",exact=True).check()
+        advanced.get_by_label("BANKNIFTY 24000 PE",exact=True).check()
+        advanced.get_by_label("Historical session",exact=True).fill("2026-11-26")
+        advanced.get_by_label("Fixed assumed IV %",exact=True).fill("20")
+        advanced.get_by_label("Assumed rate %",exact=True).fill("5")
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/options/history/read')) as straddle:
+            advanced.get_by_role("button",name="Read completed historical session",exact=True).click()
+        assert straddle.value.ok,straddle.value.text()
+        result=straddle.value.json();assert result["archive_source"] and result["account_id"] is None and result["execution_eligible"] is False
+        assert result["report"]["straddles"][0]["points"][0]["observed_straddle"]=="180.00000000"
+        expect(advanced.get_by_role("img",name="Exact same-minute straddle",exact=True)).to_be_visible()
+        expect(advanced.get_by_role("img",name="Synthetic signed option-price difference",exact=True)).to_be_visible()
+        expect(advanced).to_contain_text("spot_unavailable")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        advanced.get_by_role("button",name="Close chart research",exact=True).click()
+        expect(advanced.locator('[data-chart-research-host]')).to_be_empty()
+        p.remove_listener("request",track_chart_research)
+        print("ADVANCED QUANT CHART RESEARCH PASS: canonical stored close series, unavailable common-date pair, central archive exact straddle/synthetic chart and no implicit requests")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
@@ -495,6 +546,46 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#gbPanel")).to_contain_text("No order or settings change")
         assert len([u for u in requests if "/api/workspace/gb-ai/" in u])==before
         print("QUANT GB AI COMMAND PARITY PASS: fixed-rule replay, walk-forward, levels, gaps from actual canonical stored evidence; unsupported order no request; foreign principal denied",flush=True)
+        p.locator("#gbCommand").fill("structure NSE:FIXTUREB")
+        p.get_by_label("Save this research answer summary privately",exact=True).check()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/query") as remembered:
+            p.locator("#gbSubmit").click()
+        assert remembered.value.ok,remembered.value.text()
+        turn=remembered.value.request.post_data_json["remember_turn"]
+        assert remembered.value.json()["memory"]=={"state":"saved","turn_id":turn}
+        expect(p.locator("#gbResult")).to_contain_text("Saved to your private GB AI history")
+        expect(p.get_by_label("Save this research answer summary privately",exact=True)).not_to_be_checked()
+        p.locator("#gbClose").click()
+        p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        p.locator("#gbPrivateHistory summary").click()
+        p.locator("#gbPrivateHistoryLoad").click()
+        expect(p.locator("#gbPrivateHistoryRows")).to_contain_text("structure NSE:FIXTUREB")
+        assert bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"before":None}).status==409
+        bob_history=bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":bob_uid},data={"before":None})
+        assert bob_history.ok and turn not in [v["turn_id"] for v in bob_history.json()["items"]]
+        # Hold the actual deletion request, close and reopen the chat before allowing it
+        # through. Same owner must not re-save or forget again during the pending delete.
+        delayed_forget=[]
+        forget_pattern="**/api/workspace/gb-ai/forget"
+        p.route(forget_pattern,lambda route:delayed_forget.append(route))
+        p.once("dialog",lambda d:d.accept())
+        with p.expect_request(lambda r:r.url==origin+"/api/workspace/gb-ai/forget"):
+            p.locator("#gbPrivateHistoryForget").click()
+        assert len(delayed_forget)==1
+        p.locator("#gbClose").click();p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        p.locator("#gbPrivateHistory summary").click()
+        p.locator("#gbCommand").fill("risk NSE:FIXTUREB")
+        expect(p.get_by_label("Save this research answer summary privately",exact=True)).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryForget")).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_disabled()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/forget") as forgotten:
+            delayed_forget[0].continue_()
+        p.unroute(forget_pattern)
+        assert forgotten.value.ok and forgotten.value.json()["state"]=="forgotten"
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_enabled()
+        p.locator("#gbPrivateHistoryLoad").click()
+        expect(p.locator("#gbPrivateHistoryStatus")).to_have_text("No saved answers.")
+        print("QUANT PRIVATE AI MEMORY PASS: explicit exact command consent, receipt, close/reopen, foreign owner denial, confirmed forget",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
@@ -537,6 +628,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from quant_copilot_browser import exercise_quant_copilot
+        exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
         # Same owner retained the Desk citation fixture earlier; read it from
         # normal Quant notebook, not a second backtest or a broker request.
         p.locator("#dockTools").get_by_role("button",name="Research Notepad",exact=True).click()
@@ -557,6 +650,8 @@ def _quant_scanner(browser, origin, alice, bob):
         assert opened.value.ok and opened.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.get_by_text("Retained historical simulation",exact=False)).to_be_visible()
         print("QUANT COMPLETED RUN CITATION PASS: normal notebook read exact existing retained report without recomputation",flush=True)
+        from pinned_chart_range_browser import exercise_pinned_chart_range_browser
+        exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
         _open_quant_page(p,"Builder")
@@ -644,18 +739,25 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantArchiveResult")).to_contain_text("Coverage only")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         inbox_path=origin+"/api/workspace/notifications/"
+        expect(p.locator("#quantNoticeBell")).to_be_visible()
         with p.expect_response(lambda r:r.url==inbox_path+"list") as inbox:
-            _open_quant_page(p,"Alerts")
+            p.locator("#quantNoticeBell").click()
         assert inbox.value.ok and inbox.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#t-alerts")).to_be_visible()
         notice=inbox.value.json()
+        expect(p.locator("#quantNoticeBell")).to_have_attribute("aria-label","Alerts · "+str(notice["unread"])+" unread notifications")
+        expect(p.locator("#quantNavAlerts")).to_have_attribute("aria-label","Alerts · "+str(notice["unread"])+" unread notifications")
+        assert p.locator("#quantUnreadBadge").inner_text()==(str(notice["unread"]) if notice["unread"]<=99 else "99+")
         if notice["items"]:
             item=notice["items"][0]
             saved_notice=p.locator("#quantNoticeRows article").first
             expect(saved_notice).to_contain_text(item["message"])
             should_read=item["read_at"] is None
-            with p.expect_response(lambda r:r.url==inbox_path+"mark") as mark_notice:
-                saved_notice.get_by_role("button",name="Mark read" if should_read else "Mark unread",exact=True).click()
+            with p.expect_response(lambda r:r.url==inbox_path+"list") as after_mark:
+                with p.expect_response(lambda r:r.url==inbox_path+"mark") as mark_notice:
+                    saved_notice.get_by_role("button",name="Mark read" if should_read else "Mark unread",exact=True).click()
+            refreshed=after_mark.value.json()["unread"]
+            expect(p.locator("#quantNoticeBell")).to_have_attribute("aria-label","Alerts · "+str(refreshed)+" unread notifications")
             assert mark_notice.value.ok,mark_notice.value.text()
             assert mark_notice.value.json()["event_id"]==item["event_id"]
             assert bool(mark_notice.value.json()["read_at"]) is should_read
@@ -663,6 +765,7 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
+        print("QUANT GLOBAL UNREAD PASS: normal header shortcut, owner-bound exact count and mark refresh; signed-out badge cleared",flush=True)
         p.locator("#quantNoticePrefs summary").click()
         expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
         expect(p.locator("#quantAnnounceForm")).to_be_hidden()
@@ -1969,6 +2072,18 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#storedAdvancedPanel")).to_be_visible()
             expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
             assert page.evaluate("window.storedFetchCount")==0
+            advance_research=page.locator("#deskAdvancedResearchCard")
+            advance_research.get_by_role("button",name="Open chart research",exact=True).click()
+            expect(advance_research).to_contain_text("Selected NSE:FIXTUREA")
+            advance_research.get_by_label("Chart research view",exact=True).select_option("price_equation")
+            with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as derived:
+                advance_research.get_by_role("button",name="Calculate market equation",exact=True).click()
+            assert derived.value.ok and derived.value.json()["rows"][-1]["value"]=="105.00000000"
+            expect(advance_research.get_by_role("img",name="Exact-date derived price series",exact=True)).to_be_visible()
+            expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
+            advance_research.get_by_role("button",name="Close chart research",exact=True).click()
+            expect(advance_research.locator('[data-chart-research-host]')).to_be_empty()
+            print("ADVANCED DESK CHART RESEARCH PASS: canonical signed close equation beside unchanged observed candles")
             page.evaluate("window.fetch=window.storedOriginalFetch")
             page.locator("#storedClear").click()
             page.locator("#storedHorizontal").click()

@@ -82,6 +82,22 @@ REPLAY_STORE = None
 REPLAY_STOPPING = False
 
 
+
+def _archive_group_overflow_possible(times,values):
+    if values is None or len(times)!=len(values) or not len(times):return False
+    v=np.asarray(values,dtype="float64")
+    finite=np.isfinite(v)
+    if np.any(finite&(v>MAX_ARCHIVE_EXACT_COUNT)):return True
+    valid=finite&(v>=0)&(v==np.floor(v))
+    # A complete nominal session has at most 375 observations.
+    if not np.any(valid&(v>MAX_ARCHIVE_EXACT_COUNT/375)):return False
+    days=np.asarray(times,dtype="int64")//1440
+    starts=np.r_[0,np.flatnonzero(days[1:]!=days[:-1])+1]
+    ends=np.r_[starts[1:],len(days)]
+    if np.any(ends-starts>375):return True
+    totals=np.add.reduceat(np.where(valid,v,0).astype("int64"),starts)
+    return bool(np.any(totals>MAX_ARCHIVE_EXACT_COUNT))
+
 def replay_dataset_digest(D):
     digest = hashlib.sha256()
     def add_array(a):
@@ -104,6 +120,15 @@ def replay_dataset_digest(D):
         digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
+    # Old local replay checkpoints must not silently continue if an
+    # unchanged source array can now produce a different grouped volume.
+    # Normal bounded archives and unmarked PG/live model inputs retain
+    # their existing identity; actual minute changes already alter it.
+    if getattr(D,"_exact_archive_counts",False) and (
+            _archive_group_overflow_possible(D.t,D.v) or any(
+                key in D.opt and _archive_group_overflow_possible(D.opt[key][0],series[0])
+                for key,series in getattr(D,"opt_liq",{}).items())):
+        digest.update(b"local-exact-grouped-volume-v1")
     return digest.hexdigest()
 
 

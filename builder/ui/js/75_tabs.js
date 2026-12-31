@@ -146,6 +146,7 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(S?.general?.secondary_index){const status=$('#status');if(status)status.textContent='Secondary-index rules are historical saved setup research only. Save to Secure Library and open Screener → Saved Strategy Historical Entry Conditions.';return;}
   if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
   const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
   if(invalid){
