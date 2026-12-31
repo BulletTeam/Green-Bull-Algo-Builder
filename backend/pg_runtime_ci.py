@@ -1863,6 +1863,10 @@ def main():
         exercise_multicase_observation(pools)
         from pg_paper_receipt_ci import exercise_paper_receipt
         exercise_paper_receipt(pools)
+
+        from pg_multicase_coordination_review_ci import exercise_multicase_coordination_review
+        exercise_multicase_coordination_review(pools)
+
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.

@@ -74,6 +74,12 @@ def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
     except Denied as exc:
         if str(exc)=="route_binding_changed":return result("route_binding_changed")
         raise
+    # Explicitly fence stopped multicase observation ledgers BEFORE any
+    # recovery, order preview, quote or reservation path. Never promote a
+    # stopped observation run or override the active one-case contract.
+    if state.get("multicase_observation_only") is True:
+        from .multicase_coordination_review import safe_coordination_review
+        return result("multicase_observation_only",coordination=safe_coordination_review(state,now),candidates=[])
     local=now.astimezone(IST);minute=local.hour*60+local.minute
     if local.date().isoformat()!=state["session_day"]:return result("session_changed")
     if state["pending_bindings"]:return result("pending_reconciliation",pending_bindings=state["pending_bindings"])
