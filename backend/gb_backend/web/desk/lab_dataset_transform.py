@@ -2,6 +2,7 @@
 from .lab_scan_dataset import JS as SCAN_DATASET_JS
 from .lab_dataset_correlation import JS as CORRELATION_JS
 from .lab_transform_sheet import JS as TRANSFORM_SHEET_JS
+from .lab_sheet_return_workbench import JS as SHEET_RETURN_WORKBENCH_JS
 JS=r"""
 function dockDatasetTransform(host,l){
  const box=node('section',''),out=node('div',''),status=node('p','');
@@ -50,6 +51,7 @@ function dockDatasetTransform(host,l){
  box.append(controls,...fields.map(x=>x.h),dockButton('Transform saved dataset',picker.choose),status,out);host.append(box);
  if(Array.isArray(l.panels))dockScanDatasetTransfer(host,l);
  if(l.members.length>=2)dockPinnedDatasetCorrelation(host,l);
+ dockPinnedSheetReturnWorkbench(host,l);
 }
 """
-JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS
+JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS+SHEET_RETURN_WORKBENCH_JS
