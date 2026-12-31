@@ -1545,6 +1545,28 @@ const quantSession=(()=>{
  }
  return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
+const quantUnread=(()=>{
+ const bell=$('#quantNoticeBell'),nav=$('#quantNavAlerts'),badge=$('#quantUnreadBadge');
+ const navBadge=h('span',{class:'quant-unread-badge','aria-hidden':'true'},'?');nav.append(navBadge);
+ let owner=null,revision=0;
+ const paint=count=>{
+  const known=Number.isSafeInteger(count)&&count>=0;
+  const value=known?(count>99?'99+':String(count)):'?';
+  badge.textContent=navBadge.textContent=value;
+  const label=known?'Alerts · '+count+' unread notifications':'Alerts · unread count unavailable';
+  bell.setAttribute('aria-label',label);nav.setAttribute('aria-label',label);
+  bell.title=label;badge.dataset.state=navBadge.dataset.state=known?'known':'unknown';
+ };
+ function clear(){owner=null;revision++;paint(null);bell.hidden=true;}
+ function bind(uid){clear();if(uid&&quantSession.account()===uid){owner=uid;bell.hidden=false;}}
+ function begin(invalidate=false){if(!owner||quantSession.account()!==owner)return null;
+  if(invalidate)paint(null);return {owner,revision:++revision};}
+ function finish(ticket,count){if(!ticket||ticket.owner!==owner||ticket.revision!==revision||quantSession.account()!==owner||document.hidden)return;
+  paint(Number.isSafeInteger(count)&&count>=0?count:null);}
+ bell.onclick=()=>{if(owner&&quantSession.account()===owner)showQuantPage('alerts');};
+ bell.prepend(h('span',{html:ic('bell'),'aria-hidden':'true'}));
+ clear();return {bind,clear,begin,finish};
+})();
 const quantWarm=(()=>{
  const cached=new Map();
  let timer=null,owner=null,generation=0;
@@ -2307,7 +2329,7 @@ const quantAlerts=(()=>{
   card.append(node('strong',item.message),node('p',notificationSummary(item,time.format(new Date(item.recorded_at))+' IST')),mark);
   mark.onclick=async()=>{
    if(!active||gen!==generation||busy||writing)return;
-   const read=item.read_at===null,controller=new AbortController();request=controller;writing=true;lock(true);
+   const read=item.read_at===null,controller=new AbortController();request=controller;writing=true;lock(true);quantUnread.begin(true);
    try{
     const answer=await api('/api/workspace/notifications/mark',{event_id:item.event_id,read},controller.signal);
     if(!active||gen!==generation)return;
@@ -2325,7 +2347,7 @@ const quantAlerts=(()=>{
  }
  async function load(more=false){
   if(!active||busy||writing||(more&&!cursor))return;
-  const n=generation, before=more?cursor:null,controller=new AbortController();request=controller;busy=true;
+  const n=generation, before=more?cursor:null,controller=new AbortController(),unread=quantUnread.begin();request=controller;busy=true;
   lock(true);status.textContent='Reading private notifications…';
   try{
    const result=await api('/api/workspace/notifications/list',{before},controller.signal);
@@ -2334,11 +2356,12 @@ const quantAlerts=(()=>{
       !Number.isSafeInteger(result.unread)||result.unread<0||
       (result.next!==null&&(!id.test(result.next)||result.next!==result.items.at(-1)?.event_id||result.next===before)))
     throw Error('Invalid alert history');
+   quantUnread.finish(unread,result.unread);
    if(!more){host.replaceChildren();seen.clear();quantPopup.takeNotices(result.items);}
    for(const item of result.items)if(!seen.has(item.event_id)){seen.add(item.event_id);host.append(row(item,n));}
    cursor=result.next;older.hidden=!cursor;
    status.textContent=seen.size?result.unread+' unread · '+seen.size+' shown':'No recorded notifications';
-  }catch(_){if(active&&n===generation)status.textContent='Private notifications unavailable. Try refreshing.';}
+  }catch(_){if(active&&n===generation){quantUnread.finish(unread,null);status.textContent='Private notifications unavailable. Try refreshing.';}}
   finally{if(active&&n===generation){busy=false;request=null;lock(false);}}
  }
  reload.onclick=()=>load(false);older.onclick=()=>load(true);
@@ -2435,7 +2458,7 @@ const quantPopup=(()=>{
  }
  async function check(){
   if(!owner||document.hidden||query)return;
-  const uid=owner,current=new AbortController(),prefsVersion=preferencesRev;
+  const uid=owner,current=new AbortController(),prefsVersion=preferencesRev,unread=quantUnread.begin();
   query=current;
   const active=()=>uid===owner&&query===current;
   try{
@@ -2448,8 +2471,8 @@ const quantPopup=(()=>{
     try{if(pref.status!=='fulfilled')throw Error();update(pref.value);}
     catch(_){prefs=null;clearPreview();}
    }
-   if(r.status==='fulfilled')takeNotices(r.value.items);
-   else{notices=[];render();}
+   if(r.status==='fulfilled'){takeNotices(r.value.items);quantUnread.finish(unread,r.value.unread);}
+   else{notices=[];quantUnread.finish(unread,null);render();}
   }finally{if(active()){query=null;timer=setTimeout(check,minutes);}}
  }
  function bind(uid){
@@ -3039,7 +3062,7 @@ async function canonicalAuth(action,body){
 function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
- quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
+ quantUnread.clear();quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
@@ -3062,7 +3085,7 @@ async function bootQuantShell(expected=null){
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){quantNavigation.resetHistory();quantNavigation.resetWorkMode();quantAppearance.reset();clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantUnread.bind(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
@@ -3236,6 +3259,12 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
 #gbQuickContext{overflow:hidden;text-overflow:ellipsis;max-width:28%}
 #gbQuickTabs{scroll-padding-inline:4px}
 #quantSignOut{margin-inline-start:auto;font-size:12px;padding-inline:8px}
+#quantNoticeBell[hidden]{display:none!important}
+#quantNoticeBell{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;gap:2px;flex:none;padding:4px;order:8}
+#quantNoticeBell svg{width:19px;height:19px}
+.quant-unread-badge{font-size:10px;font-variant-numeric:tabular-nums;border:1px solid var(--qt-border,#254336);border-radius:12px;min-width:18px;padding:2px 3px;text-align:center}
+#quantNoticeBell:focus-visible{outline:2px solid var(--qt-focus,#3fe49d);outline-offset:-2px}
+.quant-unread-badge[data-state=unknown]{color:#a5bcb0}
 #quantWorkMode[hidden]{display:none!important}
 #quantWorkMode{font-size:12px;padding-inline:8px;min-height:42px;white-space:nowrap}
 #quantWorkMode[aria-pressed=true]{border-color:var(--qt-focus);color:var(--qt-focus)}
@@ -3377,6 +3406,8 @@ html:has(#drawer[open]){overflow:hidden}
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
     session_control=('<button class="btn" id="quantWorkMode" type="button" aria-pressed="false" '
                      'title="Work Mode: collapse navigation bars, keep full Menu and quick links" hidden>Work Mode</button>'
+                     '<button id="quantNoticeBell" type="button" class="ibtn" aria-label="Alerts · unread count unavailable" hidden>'
+                     '<span id="quantUnreadBadge" class="quant-unread-badge" aria-hidden="true">?</span></button>'
                      '<button class="btn" id="quantSignOut" type="button" hidden>Sign out</button>')
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     template=template.replace('</header>',session_control+'</header>',1)

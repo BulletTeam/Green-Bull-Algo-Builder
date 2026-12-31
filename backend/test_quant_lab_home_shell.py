@@ -191,6 +191,32 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for unread badge privacy")
+    def test_quant_global_unread_badge_has_owner_and_request_fence(self):
+        doc,_=quant_lab_preview_document()
+        self.assertEqual(doc.count('id="quantNoticeBell"'),1)
+        a=doc.index("const quantUnread=(()=>{")
+        b=doc.index("\nconst quantWarm=",a)
+        harness=r"""
+const assert=require('node:assert/strict');
+const make=()=>({hidden:false,dataset:{},setAttribute(k,v){this[k]=v},append(){},prepend(){},textContent:''});
+const bell=make(),nav=make(),badge=make(),document={hidden:false};
+const $=id=>({'#quantNoticeBell':bell,'#quantNavAlerts':nav,'#quantUnreadBadge':badge}[id]);
+const h=()=>make(),ic=()=>'',showQuantPage=()=>{},quantSession={account:()=>uid};
+let uid='owner-a';
+"""
+        checks=r"""
+quantUnread.bind(uid);assert.equal(bell.hidden,false);assert.equal(badge.textContent,'?');
+const old=quantUnread.begin(),fresh=quantUnread.begin();quantUnread.finish(old,100);assert.equal(badge.textContent,'?');
+quantUnread.finish(fresh,7);assert.equal(badge.textContent,'7');assert.match(bell['aria-label'],/7 unread/);
+const reset=quantUnread.begin(true);assert.equal(badge.textContent,'?');quantUnread.finish(reset,0);assert.equal(badge.textContent,'0');
+const stale=quantUnread.begin();quantUnread.clear();uid='owner-b';quantUnread.bind(uid);quantUnread.finish(stale,7);assert.equal(badge.textContent,'?');
+const latest=quantUnread.begin();quantUnread.finish(latest,null);assert.equal(badge.dataset.state,'unknown');
+quantUnread.clear();assert.equal(bell.hidden,true);assert.equal(badge.textContent,'?');
+"""
+        result=subprocess.run(["node"],input=harness+doc[a:b]+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for visible report context contract")
     def test_copilot_reads_the_current_result_without_requiring_the_same_draft(self):
         doc,_=quant_lab_preview_document()
