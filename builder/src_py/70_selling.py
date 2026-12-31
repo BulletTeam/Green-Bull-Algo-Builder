@@ -484,7 +484,7 @@ def unified_to_sell_cfg(st, cs):
         except (TypeError, ValueError):
             return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
-            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"], **({"skip_expiry_day":True} if G.get("skip_expiry_day") else {})},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
@@ -817,6 +817,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
         if legs0 is None:
             sk(spot)
+            continue
+        if E.get("skip_expiry_day") and any(lg["ex"]==d for lg in legs0):
+            sk("Basket selected leg expires on entry session")
             continue
         lot = D.exp_lot.get(ex)
         if lot is None:

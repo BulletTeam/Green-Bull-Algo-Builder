@@ -610,8 +610,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if k >= len(exps):
             continue
         ex = exps[k]
-        if G["skip_expiry_day"] and ex == d:
-            continue
+        # Skip expiry-day trades against the actual selected leg below, not
+        # against this base-relative archive index.
         if ((d + 3) % 7) not in G["dows"] or ex - d > G["max_dte"]:
             continue
         lo, hi = D.exp_range[ex]

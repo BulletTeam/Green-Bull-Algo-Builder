@@ -29,6 +29,56 @@ class SelectedExpiry(unittest.TestCase):
                                    slip=0,brokerage=0,charges_pct=0),
                       cases=[dict(trigger="time",entry_time="09:16",entry_end="09:17",entry=[],exit=[],
                                   sl=dict(mode="none"),tp=dict(mode="none"),action="BUY",opt="CE")])
+    def test_complete_case_import_preserves_raw_single_legacy_expiry(self):
+        for role in ("next","selected"):
+            with self.subTest(role=role):
+                # Full top-level LEG_KEYS plus an older raw canonical leg,
+                # but no case-level expiry field.
+                c=gb.default_case()
+                c["legs"]=[gb.default_leg()]
+                c["legs"][0]["exp"]=role
+                if role=="selected":c["legs"][0]["expiry_date"]=gb.day_str(self.expiries[2])
+                with patch.object(gb,"BASE_TF",1):
+                    st=gb.norm_settings({"general":{"tf":1},"cases":[c]})
+                    case=st["cases"][0]
+                    self.assertEqual(case["exp"],role)
+                    self.assertEqual(case["legs"][0]["exp"],role)
+                    self.assertEqual(case.get("expiry_date"),case["legs"][0].get("expiry_date"))
+                    self.assertEqual(gb.norm_settings(st),st)
+
+    def test_skip_expiry_day_applies_to_actual_single_or_basket_leg(self):
+        d=self.d;old=self.expiries[0];today=self.day
+        for typ in ("CE","PE"):
+            oldkey=(old,typ,24000.);newkey=(today,typ,24000.)
+            d.opt[newkey]=d.opt.pop(oldkey)
+            d.opt_contract_lot[newkey]=d.opt_contract_lot.pop(oldkey)
+            d.strikes[today,typ]=d.strikes.pop((old,typ))
+        d.exp_range[today]=d.exp_range.pop(old)
+        d.exp_lot[today]=d.exp_lot.pop(old)
+        d.expiries[0]=today
+        self.raw["general"]["skip_expiry_day"]=True
+        case=self.raw["cases"][0]
+        with patch.object(gb,"BASE_TF",1):
+            for chart in ("spot","prem"):
+                self.raw["general"]["chart"]=chart
+                for role,e in (("near",today),("next",self.expiries[1]),("selected",self.expiries[2])):
+                    case["exp"]=role
+                    if role=="selected":case["expiry_date"]=gb.day_str(e)
+                    result=gb.backtest(d,self.raw,light="trades")
+                    if role=="near":self.assertEqual(result["trades"],[])
+                    else:
+                        trade,=result["trades"]
+                        self.assertEqual(trade["expiry"],gb.day_str(e))
+            self.raw["general"]["chart"]="spot"
+            case["legs"]=[dict(action="BUY",opt="CE",role="hedge",exp="selected",expiry_date=gb.day_str(self.expiries[2]),sl=dict(mode="none"),tp=dict(mode="none")),
+                          dict(action="SELL",opt="PE",exp="next",sl=dict(mode="none"),tp=dict(mode="none"))]
+            trade,=gb.backtest(d,self.raw,light="trades")["trades"]
+            self.assertEqual([l["expiry"] for l in trade["legs"]],[gb.day_str(self.expiries[2]),gb.day_str(self.expiries[1])])
+            case["legs"][1]["exp"]="near"
+            self.assertEqual(gb.backtest(d,self.raw,light="trades")["trades"],[])
+            self.raw["general"]["skip_expiry_day"]=False
+            self.assertEqual(len(gb.backtest(d,self.raw,light="trades")["trades"]),1)
+
     def test_single_next_and_explicit_date_selection(self):
         case=self.raw["cases"][0]
         with patch.object(gb,"BASE_TF",1):
