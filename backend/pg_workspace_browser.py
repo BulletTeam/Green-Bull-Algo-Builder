@@ -859,17 +859,38 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(row).to_contain_text(name)
         row.get_by_role("button",name="Load saved scan",exact=True).click()
         expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        p.once("dialog",lambda d:d.accept())
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as enabled:
+            row.get_by_role("button",name="Enable daily match alert").click()
+        assert enabled.value.ok,enabled.value.text()
+        assert enabled.value.json()["scan_id"]==saved["scan_id"] and enabled.value.json()["digest"]==saved["digest"]
+        expect(row.get_by_role("button",name="Disable daily match alert")).to_be_visible()
+        assert not any(x["scan_id"]==saved["scan_id"] for x in bob.request.get(origin+path+"/alerts").json()["items"])
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as disabled:
+            row.get_by_role("button",name="Disable daily match alert").click()
+        assert disabled.value.ok and disabled.value.json()["enabled"] is False
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        print("SAVED SCAN ALERT MOBILE CONTROL PASS: exact private saved revision enable/disable",flush=True)
         assert not any(x["scan_id"]==saved["scan_id"] for x in
                        bob.request.get(origin+path+"/library").json()["items"])
         from saved_scan_dock_browser import exercise_saved_scan_dock_browser
         exercise_saved_scan_dock_browser(p,origin,saved)
+        # Returning to Scan normally starts library + alert refresh. Await the
+        # old owner's settled visible controls before intentionally replacing
+        # the cookie; otherwise that in-flight GET legitimately clears the page
+        # before this deliberate stale WRITE acceptance can exercise its fence.
+        expect(p.locator("#t-scan")).to_be_visible()
+        expect(p.locator("#scanLibraryRefresh")).to_be_enabled()
+        expect(row).to_contain_text(name)
+        expect(p.locator("#scanName")).to_be_visible()
+        p.locator("#scanName").fill("Must not be saved under the changed session")
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
         stale=alice.request.get(origin+"/api/workspace/labs/layout",headers={"X-GB-Principal":alice_uid})
         assert stale.status==409 and stale.json()["error"]=="profile_session_changed"
 
-        p.locator("#scanName").fill("Must not be saved under the changed session")
         with p.expect_response(lambda r:r.url==origin+path+"/save") as denied:
             p.locator("#scanSave").click()
         assert denied.value.status==409,denied.value.text()

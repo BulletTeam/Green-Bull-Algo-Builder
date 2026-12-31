@@ -1687,11 +1687,11 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'scans/library','scans/alerts','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
   'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
-  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup',
+  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/alerts/set','scans/strategy-setup',
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
