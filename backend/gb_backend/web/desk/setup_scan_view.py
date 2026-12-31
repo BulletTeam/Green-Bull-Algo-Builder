@@ -111,6 +111,10 @@ function setupScanReceiptMatches(r,item,start,end,contextStart=null,source='lega
  }
  return true;
 }
+function setupOperandLabel(value,definition){
+ const rule=definition?.entry_conditions?.[value.slot_index],unary=rule?.op==='rising'||rule?.op==='falling';
+ return 'Rule '+(value.slot_index+1)+': '+(value.left??'Unknown')+' / '+(unary?'Not used':value.right??'Unknown')+' · '+value.state;
+}
 function renderSetupScan(r){
  const host=$('setupScanResults');host.replaceChildren(node('p',r.instrument+' · '+r.timeframe_minutes+' minute · retained '+r.source+' · exact revision '+r.snapshot_hash),node('p','Receipt SHA-256 '+r.evidence_sha256));
  if(r.mapped_binding)host.append(node('p','Exact retained Dhan '+r.mapped_binding.instrument+' · '+r.mapped_binding.segment+' · security ID '+r.mapped_binding.security_id+' · '+r.source_interval_minutes+' minute source'),node('p','Mapped series '+(r.mapped_identity?.series_id||'Unavailable')+' · source key '+r.mapped_binding.series_id+' · dataset SHA-256 '+r.mapped_dataset_sha256));
@@ -145,7 +149,7 @@ function renderSetupScan(r){
   }
   for(const c of day.cases)if(c.samples.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · sample occurrences'+(c.samples_truncated?' (first 10 only)':'')));
-   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence',...(r.secondary_source?['Secondary closed bucket']:[]),...(r.premium_contract?['Exact retained premium close']:[]),...(r.mapped_binding?['Exact mapped source close']:[])],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; '),...(r.secondary_source?[JSON.stringify(x.secondary_bar||{})]:[]),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[]),...(r.mapped_binding?[JSON.stringify(x.retained_mapped_close||{})]:[])]));
+   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence',...(r.secondary_source?['Secondary closed bucket']:[]),...(r.premium_contract?['Exact retained premium close']:[]),...(r.mapped_binding?['Exact mapped source close']:[])],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>setupOperandLabel(v,cases.get(c.case_index))).join('; '),...(r.secondary_source?[JSON.stringify(x.secondary_bar||{})]:[]),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[]),...(r.mapped_binding?[JSON.stringify(x.retained_mapped_close||{})]:[])]));
   }
   host.append(section);
  }

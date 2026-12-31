@@ -58,3 +58,16 @@ for(const [name,mutate,expected] of tests){
 """
         run = subprocess.run(["node","-"], input=actual+checks, text=True, capture_output=True)
         self.assertEqual(run.returncode,0,run.stderr)
+
+    def test_unary_saved_condition_label_distinguishes_unused_and_unknown(self):
+        src = (Path(__file__).parent / "gb_backend/web/desk/setup_scan_view.py").read_text()
+        actual = src[src.index("function setupOperandLabel("):src.index("function renderSetupScan(")]
+        checks = r'''
+const assert=require('node:assert/strict');
+const evidence={slot_index:0,left:'101.0',right:null,state:'match'};
+assert.equal(setupOperandLabel(evidence,{entry_conditions:[{op:'rising'}]}),'Rule 1: 101.0 / Not used · match');
+assert.equal(setupOperandLabel({...evidence,right:'25'},{entry_conditions:[{op:'falling'}]}),'Rule 1: 101.0 / Not used · match');
+assert.equal(setupOperandLabel(evidence,{entry_conditions:[{op:'above'}]}),'Rule 1: 101.0 / Unknown · match');
+'''
+        run = subprocess.run(["node","-"], input=actual+checks, text=True, capture_output=True)
+        self.assertEqual(run.returncode,0,run.stderr)
