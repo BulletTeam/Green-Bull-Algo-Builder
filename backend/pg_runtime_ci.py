@@ -1918,6 +1918,8 @@ def main():
             host="127.0.0.1",port=port,database="gb_core"),hide_parameters=True)
         try:
             exercise_model_snapshot_storage(pools,fixture_admin)
+            from test_long_backtest_worker_pg import exercise_long_worker
+            exercise_long_worker(pools,fixture_admin,port,pw["workspace"],pw["reader"],tmp.name)
         finally:
             fixture_admin.dispose()
         # Earlier HTTP suites intentionally exercise login throttling and
