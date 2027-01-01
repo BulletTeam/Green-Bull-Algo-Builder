@@ -3528,7 +3528,7 @@ def _hash(value):
 
 
 @lru_cache(maxsize=1)
-def quant_lab_preview_document():
+def quant_lab_preview_document(*,release=False):
     """Assemble enabled native destinations against the canonical account and store."""
     template=(_ROOT/"index.html").read_text(encoding="utf-8")
     if template.count("@@CSS@@")!=1 or template.count("@@JS@@")!=1:
@@ -3547,6 +3547,8 @@ def quant_lab_preview_document():
     # Context-only destination, intentionally excluded from the primary menu.
     page_registry["stock"] = ["Instrument", "Instrument Home", "stock"]
     js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+MULTICASE_COORDINATION_JS+RETAINED_STRESS_JS+SCAN_BRIDGE_JS
+    if release:
+        js=js.replace("This data connection is unavailable in the browser test.","This data connection is unavailable in this release.")
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
@@ -3790,7 +3792,8 @@ html:has(#drawer[open]){overflow:hidden}
                      '<button id="quantNoticeBell" type="button" class="ibtn" aria-label="Alerts · unread count unavailable" hidden>'
                      '<span id="quantUnreadBadge" class="quant-unread-badge" aria-hidden="true">?</span></button>'
                      '<button class="btn" id="quantSignOut" type="button" hidden>Sign out</button>')
-    test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
+    badge="AUTHENTICATED QUANT LAB" if release else "BROWSER TEST BUILD"
+    test_badge='<p id="quantBuildMark" class="note">'+badge+' · Live order placement is disabled.</p>'
     template=template.replace('</header>',session_control+'</header>',1)
     template=template.replace(home,test_badge+home+auth,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
