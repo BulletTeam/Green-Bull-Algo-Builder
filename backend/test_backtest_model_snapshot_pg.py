@@ -181,6 +181,8 @@ def exercise_model_snapshot_storage(pools,admin):
         assert a["trades"] and canonical(a)==canonical(b)
         assert canonical(engine.completed_backtest_charts(model,settings,a))==canonical(
             engine.completed_backtest_charts(rebuilt,settings,b))
+        from test_backtest_source_snapshot_pg import exercise_source_snapshot_pipeline
+        exercise_source_snapshot_pipeline(pools,admin,owner,saved,settings,scope,engine,model)
     finally:
         engine.BASE_TF=previous
         engine.SRC_CACHE.clear();engine.SRC_CACHE.update(old_src)
