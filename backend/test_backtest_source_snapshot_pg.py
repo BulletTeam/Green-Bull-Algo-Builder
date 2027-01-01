@@ -208,6 +208,66 @@ def exercise_source_snapshot_pipeline(pools,admin,owner,saved,settings,scope,eng
                 paged_limits=report_limits,prepared_snapshot=second),"generation changed")
             assert evaluate.call_count==3
         print("WARM SAVED SNAPSHOT ROUTE PG PASS: exact owner/revision/coverage, actual shared engine and paged report/chart/history parity, no archive rescan, guarded stale rejection before evaluator and before publication, immutable replay",flush=True)
+        # Long policy admission is tested on this same one-day actual PG
+        # fixture only. The earlier test has exhausted its explicit 6 model
+        # attempts; add one isolated reservation after all its assertions.
+        from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
+        from gb_backend.strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
+        from gb_backend.strategy import pg_backtest_result_views as result_views
+        with admin.begin() as c:
+            c.execute(text("""UPDATE gb_private.model_snapshot_quota
+                SET global_attempts=7,owner_attempts=7 WHERE singleton"""))
+        input_policy=LongInputPolicy(calendar_days=732,partition_days=7,max_raw_option_rows=250000,
+            max_series=1000,max_source_payload_bytes=128*1024*1024,
+            max_typed_payload_bytes=64*1024*1024,max_series_rows=250000)
+        long_policy=LongSavedBacktestPolicy(input=input_policy,max_report_bytes=16*1024*1024,
+            max_summary_bytes=4_000_000,max_trades=64,max_archive_bytes=16*1024*1024,
+            max_charts=64,max_legs_per_trade=8,max_model_payload_bytes=1024*1024,max_model_frames=1024)
+        long_prepared=pipeline.prepare_source_snapshot(reader,workspace,owner,saved["strategy_id"],
+            saved["snapshot_hash"],scope,engine,capacity_admitted=True,max_rows=input_policy.max_raw_option_rows,
+            max_series=input_policy.max_series,payload_budget=long_policy.max_model_payload_bytes,
+            frame_budget=long_policy.max_model_frames,long_policy=long_policy)
+        assert long_prepared.receipt["long_input_policy"]==long_policy.receipt()["input"]
+        # No raw reread, and no full retained report reconstruction in either
+        # bounded response or exact previous-run replay. All data are actual
+        # persisted PG model/trade/chart frames in this disposable fixture.
+        with patch.object(pipeline,"read_partitioned_saved_history",side_effect=AssertionError("long raw rescan")), \
+             patch.object(history,"_automatic_history",side_effect=AssertionError("long raw history")), \
+             patch.object(paged_reports,"read_paged_report",side_effect=AssertionError("long full report reconstruction")), \
+             patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
+            long_coverage=host.backtest_saved_strategy("owner",body,coverage_only=True,
+                prepared_snapshot=long_prepared,long_policy=long_policy)
+            assert long_coverage["engine_calendar_cap"]==732 and long_coverage["covered_dates"]==[scope["first"]]
+            assert long_coverage["long_policy"]==long_policy.receipt()
+            long_req=dict(body,days=long_coverage["max_days"],coverage_token=long_coverage["coverage_token"],run_id=str(uuid4()))
+            bounded=host.backtest_saved_strategy("owner",long_req,paged_limits=long_policy.page_limits(),
+                prepared_snapshot=long_prepared,long_policy=long_policy)
+            assert evaluate.call_count==2 and bounded["paging_available"] is True
+            assert bounded["run_id"]==long_req["run_id"] and bounded["storage_format"]=="paged_v1"
+            assert bounded["report_bytes"]<=long_policy.max_report_bytes and bounded["summary_bytes"]<=long_policy.max_summary_bytes
+            assert "trades" not in bounded["summary"]["result"]
+            assert bounded["summary"]["result"]=={k:v for k,v in legacy["result"].items() if k!="trades"}
+            assert bounded["trade_count"]==len(legacy["result"]["trades"])
+            collected=[]
+            with host.workspace("owner") as (c,principal):
+                assert result_views.read_result_summary(c,principal,long_req["run_id"])==bounded
+                for ordinal in range(bounded["trade_page_count"]):
+                    page=result_views.read_result_trade_page(c,principal,long_req["run_id"],ordinal)
+                    assert page["report_sha256"]==bounded["report_sha256"]
+                    collected.extend(page["trades"])
+            assert collected==legacy["result"]["trades"]
+            for index,trade in enumerate(collected):
+                for leg in range(len(trade["legs"]) if trade.get("basket") else 1):
+                    args=dict(trade_index=index,leg_index=leg)
+                    assert host.read_backtest_chart("owner",dict(args,run_id=long_req["run_id"]))==host.read_backtest_chart(
+                        "owner",dict(args,run_id=legacy["run_id"]))
+            advance_generation()
+            assert host.backtest_saved_strategy("owner",long_req,paged_limits=long_policy.page_limits(),
+                long_policy=long_policy)==bounded
+            _reject(lambda:host.backtest_saved_strategy("owner",dict(long_req,run_id=str(uuid4())),
+                paged_limits=long_policy.page_limits(),prepared_snapshot=long_prepared,long_policy=long_policy),"generation changed")
+            assert evaluate.call_count==2
+        print("LONG POLICY BOUNDED SAVED SNAPSHOT PG PASS: actual one-day fixture, one engine call per preview/run, exact trade pages/chart parity, no raw or full-report reconstruction, stale rejection and historical summary replay",flush=True)
         print("GUARDED CENTRAL MODEL SNAPSHOT PG PASS: same pinned source generation+canonical read, actual core seal and lock, no archive rescan on reuse, stale generation denied before lookup/publication, exact engine and chart parity",flush=True)
     finally:
         market_admin.dispose()
