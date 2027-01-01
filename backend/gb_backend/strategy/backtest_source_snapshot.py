@@ -106,7 +106,7 @@ class PreparedSourceSnapshot:
 
 
 def prepare_source_snapshot(reader,workspace,owner,strategy_id,snapshot_hash,scope,engine,*,
-                            capacity_admitted,max_rows,max_series,payload_budget,frame_budget):
+                            capacity_admitted,max_rows,max_series,payload_budget,frame_budget,long_policy=None):
     """Build/store exact central model, publish under short source guard.
 
     A point-in-time guarded core commit is not a distributed crash-atomic
@@ -119,8 +119,18 @@ def prepare_source_snapshot(reader,workspace,owner,strategy_id,snapshot_hash,sco
                 (max_rows,max_series,payload_budget,frame_budget)) or
             payload_budget>store.MAX_PAYLOAD or frame_budget>store.MAX_FRAMES):
         raise ValueError("model snapshot admission unavailable")
+    if long_policy is not None:
+        from .backtest_long_saved_policy import LongSavedBacktestPolicy
+        if (type(long_policy) is not LongSavedBacktestPolicy or max_rows!=long_policy.input.max_raw_option_rows or
+                max_series!=long_policy.input.max_series or payload_budget!=long_policy.max_model_payload_bytes or
+                frame_budget!=long_policy.max_model_frames):
+            raise ValueError("internal long snapshot budget differs from trusted policy")
     binding=_binding(workspace,owner,strategy_id,snapshot_hash,scope,engine)
-    data,receipt=read_central_source(reader,scope)
+    if long_policy is None:
+        data,receipt=read_central_source(reader,scope)
+    else:
+        data,receipt=read_central_source(reader,scope,long_policy=long_policy.input)
+        receipt=dict(receipt,long_input_policy=long_policy.receipt()["input"])
     generation=_generation(receipt,binding)
     if receipt["option_rows"]>max_rows or receipt["option_contracts"]>max_series:
         raise ValueError("model exceeds admitted rebuild budget")
@@ -191,7 +201,7 @@ def load_current_source_snapshot(reader,workspace,owner,receipt,binding,engine,*
 
 
 def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_end,
-                                full_window_request=None,retain_completed=None):
+                                full_window_request=None,retain_completed=None,long_policy=None):
     """Internal fixed complete central window; reuse exact existing evaluator.
 
     Unlike ordinary coverage discovery, this narrow experiment requires the
@@ -211,11 +221,25 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
     upper=date.fromisoformat(general["to"]) if general.get("to") else None
     if cutoff.isoformat()!=archive_end or cutoff>=today or (lower and cutoff<lower) or (upper and cutoff>upper):
         raise Denied("archive_coverage_changed")
-    first=cutoff-timedelta(days=builder_history.MAX_DAYS-1)
+    calendar_cap=builder_history.MAX_DAYS
+    max_rows,max_series,max_payload=builder_history.MAX_OPTION_ROWS,builder_history.MAX_CONTRACTS,store.MAX_PAYLOAD
+    if long_policy is not None:
+        from .backtest_long_saved_policy import LongSavedBacktestPolicy
+        if type(long_policy) is not LongSavedBacktestPolicy:
+            raise ValueError("internal long saved Backtest policy required")
+        calendar_cap=long_policy.input.calendar_days
+        max_rows,max_series=long_policy.input.max_raw_option_rows,long_policy.input.max_series
+        max_payload=long_policy.max_model_payload_bytes
+    first=cutoff-timedelta(days=calendar_cap-1)
     if lower is not None:first=max(first,lower)
     scope=dict(instrument=saved["instrument"],first=first.isoformat(),last=archive_end)
     receipt,binding=prepared.receipt,prepared.binding
     manifest=prepared.published.manifest
+    if ((long_policy is None and "long_input_policy" in receipt) or
+            (long_policy is not None and (receipt.get("long_input_policy")!=long_policy.receipt()["input"] or
+                manifest.payload_bytes>long_policy.max_model_payload_bytes or
+                len(manifest.spot_frames)+sum(len(s.frames) for s in manifest.series)>long_policy.max_model_frames))):
+        raise Denied("archive_coverage_changed")
     codec.encode_model_snapshot(manifest,receipt,binding)
     generation=_generation(receipt,binding)
     reviewed=receipt["reviewed_open_dates"]
@@ -223,12 +247,11 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
             binding.get("owner_id")!=str(owner) or binding.get("strategy_id")!=saved["strategy_id"] or
             binding.get("snapshot_hash")!=saved["snapshot_hash"] or
             reviewed[0]!=scope["first"] or reviewed[-1]!=scope["last"] or
-            not 1<=len(reviewed)<=builder_history.MAX_DAYS or
-            receipt["option_rows"]>builder_history.MAX_OPTION_ROWS or
-            receipt["option_contracts"]>builder_history.MAX_CONTRACTS):
+            not 1<=len(reviewed)<=calendar_cap or
+            receipt["option_rows"]>max_rows or receipt["option_contracts"]>max_series):
         raise Denied("archive_coverage_changed")
     coverage=dict(owner_id=str(owner),strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-        instrument=saved["instrument"],engine_calendar_cap=builder_history.MAX_DAYS,
+        instrument=saved["instrument"],engine_calendar_cap=calendar_cap,
         checked_first=scope["first"],checked_last=scope["last"],
         same_day_archive="publication_unverified",execution_eligible=False,live_orders_enabled=False,
         archive_end=archive_end,archive_source="existing_archive",state="verified",reason=None,
@@ -237,6 +260,7 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
         source_generation=generation,model_snapshot_sha256=manifest.seal_sha256,
         snapshot_receipt_sha256=manifest.receipt_sha256,snapshot_binding_sha256=manifest.binding_sha256,
         model_sha256=manifest.model_sha256,engine_sha256=binding["engine_sha256"])
+    if long_policy is not None:coverage["long_policy"]=long_policy.receipt()
     coverage["coverage_token"]=builder_history.digest(coverage)
     if full_window_request is not None:
         days,token=full_window_request
@@ -255,8 +279,7 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
 
     def load_model():
         D=load_current_source_snapshot(reader,workspace,owner,receipt,binding,engine,
-            max_rows=builder_history.MAX_OPTION_ROWS,max_series=builder_history.MAX_CONTRACTS,
-            max_payload_bytes=store.MAX_PAYLOAD)
+            max_rows=max_rows,max_series=max_series,max_payload_bytes=max_payload)
         # Exact whole-session option right and expiry-day evidence, derived
         # from the verified model's unique nominal-minute series. Presence of
         # an arbitrary CE/PE observation is not a complete session.
@@ -272,11 +295,14 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
         return D,receipt,expiry_dates
 
     kwargs=dict(load_verified_snapshot=load_model)
+    if long_policy is not None:kwargs["long_policy"]=long_policy
     if full_window_request is not None:
         kwargs.update(capture_report=True,
             retain_completed=lambda result,render:retain_completed(coverage,result,render))
     proof=builder_history.run_saved_backtest(reader,saved,scope,today=today,**kwargs)
-    if not proof["backtest_performed"]:raise Denied("archive_coverage_unavailable")
+    completed=(proof.get("summary") if long_policy is not None and full_window_request is not None else proof)
+    if type(completed) is not dict or completed.get("backtest_performed") is not True:
+        raise Denied("archive_coverage_unavailable")
     if full_window_request is not None:
         # Publication is guarded by the caller's paged store final commit.
         coverage["_full_window_candidate"]=proof
