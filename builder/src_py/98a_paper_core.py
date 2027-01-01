@@ -372,8 +372,8 @@ def paper_save(sess):
         traceback.print_exc()
 
 
-def paper_replay_end_observation(sess, D, now):
-    """Accept a final replay sample only if all retained trades still exist.
+def paper_replay_observation(sess, D, now):
+    """Accept every replay sample only if all retained trades still exist.
 
     Incomplete contemporaneous basket evidence may omit an entire receipt.
     Do not overwrite the last coherent day snapshot, events or equity curve
@@ -396,12 +396,13 @@ def paper_replay_end_observation(sess, D, now):
     return today
 
 
-def paper_replay_interrupt_eod(sess, reason):
+def paper_replay_interrupt_observation(sess, reason, *, eod=False):
     with PLOCK:
         unresolved=any(t["open"] for t in sess.get("today",[]))
         sess.update(status="interrupted",msg=reason,
                     stop_disposition=("unresolved_model_position" if unresolved
-                                      else "eod_observation_incomplete"))
+                                      else ("eod_observation_incomplete" if eod
+                                            else "intraday_observation_incomplete")))
     # Retain today's complete last observation, including closed trades and
     # open marks, for review; no realized carry or reviewed-day advancement.
     checkpoint_replay(sess)
@@ -427,7 +428,10 @@ def paper_replay(sess):
             now = sess["now"] + step
         end = d * 1440 + sq
         while now < end and not slot["stop"]:
-            today = paper_tick(sess, D, now)
+            today = paper_replay_observation(sess, D, now)
+            if today is None:
+                paper_replay_interrupt_observation(sess,"Intraday observation incomplete; last model state retained for review")
+                return
             if sess.get("_killnow"):
                 paper_kill_finish(sess, today, sess.pop("_killnow"))
                 return
@@ -440,9 +444,9 @@ def paper_replay(sess):
             now += step
         if slot["stop"]:
             break
-        today = paper_replay_end_observation(sess, D, end)
+        today = paper_replay_observation(sess, D, end)
         if today is None:
-            paper_replay_interrupt_eod(sess,"Square-off observation incomplete; last model state retained for review")
+            paper_replay_interrupt_observation(sess,"Square-off observation incomplete; last model state retained for review",eod=True)
             return
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
@@ -454,15 +458,15 @@ def paper_replay(sess):
                 and (end+1)//1440==d):
             if slot["stop"]:
                 break
-            today=paper_replay_end_observation(sess,D,end+1)
+            today=paper_replay_observation(sess,D,end+1)
             if today is None:
-                paper_replay_interrupt_eod(sess,"Completed square-off observation incomplete; last model state retained for review")
+                paper_replay_interrupt_observation(sess,"Completed square-off observation incomplete; last model state retained for review",eod=True)
                 return
             if sess.get("_killnow"):
                 paper_kill_finish(sess,today,sess.pop("_killnow"))
                 return
         if any(t["open"] for t in today):
-            paper_replay_interrupt_eod(sess,"Square-off exit unavailable; open model position retained for review")
+            paper_replay_interrupt_observation(sess,"Square-off exit unavailable; open model position retained for review",eod=True)
             return
         paper_finalize_day(sess, today)
         checkpoint_replay(sess)

@@ -34,23 +34,39 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
     data=dict(scope={"instrument":"N50","first":day,"last":day,"spot_source":"legacy_gb_spot","option_archive":"upstox_option"},
         spot=spot,contracts=[dict(series_id="a"*64,expiry=expiry,option_type="CE",strike="24000",lot_size=65)],
         options=options)
-    receipt=dict(state="stored_history",scope=data["scope"],dataset_sha256="b"*64,
-                 reviewed_open_dates=[day],spot_rows=len(spot),option_rows=len(options))
+    data,receipt=h._dataset_receipt(data["scope"],spot,data["contracts"],options,reviewed_open_dates=[day])
+    option_rows=[dict(r,trade_day=date.fromisoformat(day)) for r in options]
     settings=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",max_trades=1,slip=0.0,brokerage=0,charges_pct=0),
         ind={},cases=[dict(on=True,trigger="time",entry_time="09:20",entry=[],exit=[],action="BUY",opt="CE",
                          sl={"mode":"none","val":0},tp={"mode":"none","val":0})])
     saved=post(alice,"/api/workspace/strategies/save",dict(name="Persist completed run fixture",instrument="N50",settings=settings))
     scope={k:saved[k] for k in ("strategy_id","snapshot_hash")}
-    request=dict(scope,days=1,coverage_token="c"*64,archive_source="existing_archive",run_id=str(uuid4()))
-    availability=dict(state="verified",max_days=1,covered_dates=[day],through_date=day,coverage_token="c"*64)
+    request_scope=dict(scope,archive_source="existing_archive",archive_end=day)
     base="/api/workspace/backtest/"
     # Synthetic observations, actual pricing/evaluation/receipt/chart code,
     # actual authenticated API + migrated PostgreSQL. No provider requests.
     with patch.object(auth,"market_reader",reader),patch.object(private_upstox_backtest,"route",return_value=None), \
-         patch.object(h,"saved_backtest_availability",return_value=availability), \
-         patch.object(h,"_automatic_history",return_value=(data,receipt)):
+         patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
+         patch("gb_backend.market_data.chart_sessions.reviewed_calendar_day",
+               side_effect=lambda _,segment,d:dict(status="open",spans=[[555,930]]) if d==day else dict(status="closed",spans=[])), \
+         patch.object(h,"_option_rows",return_value=(data["contracts"],option_rows)), \
+         patch.object(h,"_spot_rows",return_value=spot), \
+         patch.object(h,"_automatic_history",return_value=(data,receipt)) as read, \
+         patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
         assert post(alice,base+"reports",scope)["items"]==[]
+        coverage=post(alice,base+"coverage",request_scope)
+        assert coverage["state"]=="verified" and coverage["max_days"]==1,coverage
+        assert "_full_window_candidate" not in coverage
+        assert read.call_count==evaluate.call_count==1
+        request=dict(request_scope,days=1,coverage_token=coverage["coverage_token"],run_id=str(uuid4()))
         first=post(alice,base+"saved",request)
+        assert read.call_count==evaluate.call_count==2,(read.call_count,evaluate.call_count)
+        assert first["dataset"]["dataset_sha256"]==coverage["dataset_sha256"]
+        assert "_full_window_candidate" not in first and "_completed_charts" not in first
+        assert post(alice,base+"saved",request)==first
+        assert read.call_count==evaluate.call_count==2
+        post(bob,base+"saved",dict(request,run_id=str(uuid4())),404)
+        assert read.call_count==evaluate.call_count==2
         assert first["backtest_performed"] and first["run_id"]==request["run_id"],first
         a=first["result"]["stats"]["all"]
         assert a["net"]==130,a
@@ -72,7 +88,9 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         # A distinct completion ID cannot overwrite the earlier report.
         second=post(alice,base+"saved",dict(request,run_id=str(uuid4())))
         assert second["run_id"]!=first["run_id"]
+        assert read.call_count==evaluate.call_count==3
         assert len(post(alice,base+"reports",scope)["items"])==2
+        print("FRESH FULL-WINDOW BACKTEST REUSE PG PASS: preview + Run two actual shared evaluations, identical digest, persisted replay without recompute",flush=True)
     # New authenticated HTTP session, no recompute, private even if revision shared.
     with client() as reopened,patch.object(engine,"backtest",side_effect=AssertionError("must not rerun")), \
          patch.object(h,"saved_backtest_availability",side_effect=AssertionError("must not re-read archive")):
