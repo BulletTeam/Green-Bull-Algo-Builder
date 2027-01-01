@@ -169,7 +169,7 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
-    def backtest_saved_strategy(self,token,b,*,coverage_only=False,paged_limits=None,prepared_snapshot=None):
+    def backtest_saved_strategy(self,token,b,*,coverage_only=False,paged_limits=None,prepared_snapshot=None,long_policy=None):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
@@ -184,7 +184,15 @@ class TradingMixin:
         source=b.get("archive_source")
         if source not in (None,"existing_archive","private_upstox","private_legacy") or "archive_source" in b and source is None:
             raise ValueError("invalid saved backtest source")
-        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+        if long_policy is not None:
+            from ..strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
+            if (type(long_policy) is not LongSavedBacktestPolicy or
+                    source!="existing_archive" or "archive_end" not in b or
+                    (prepared_snapshot is None and (coverage_only or "run_id" not in b)) or
+                    (not coverage_only and paged_limits!=long_policy.page_limits())):
+                raise ValueError("trusted internal long saved Backtest policy required")
+        day_limit=31 if long_policy is None else long_policy.input.calendar_days
+        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=day_limit
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         paged=paged_limits is not None
@@ -202,8 +210,14 @@ class TradingMixin:
         digest=None if coverage_only else reports.request_digest(b)
         with self.workspace(token) as (c,owner):
             if "run_id" in b:
-                prior=reports.previous(c,owner,run_id,digest,b["strategy_id"],b["snapshot_hash"])
+                if long_policy is None:
+                    prior=reports.previous(c,owner,run_id,digest,b["strategy_id"],b["snapshot_hash"])
+                else:
+                    from ..strategy.pg_backtest_result_views import previous_result_summary
+                    prior=previous_result_summary(c,owner,run_id,digest,b["strategy_id"],b["snapshot_hash"])
                 if prior is not None:return prior
+            if long_policy is not None and prepared_snapshot is None:
+                raise ValueError("current prepared snapshot required for a new long run")
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             # The explicitly selected central retained archive does not
             # depend on a private Upstox account or its routing revision.
@@ -292,6 +306,7 @@ class TradingMixin:
                         seal_sha256=manifest.seal_sha256,receipt_sha256=manifest.receipt_sha256,
                         binding_sha256=manifest.binding_sha256,engine_sha256=prepared_snapshot.binding["engine_sha256"])
                     guard_kwargs["publication_guard"]=lambda:authority.publication_guard(self.market_reader,witness)
+                    if long_policy is not None:guard_kwargs["bounded_policy"]=long_policy
 
                 def recheck_binding(conn):
                     owned_revision(conn,owner,b["strategy_id"],b["snapshot_hash"])
@@ -313,6 +328,7 @@ class TradingMixin:
         proof_scope={} if coverage_only else {"full_window_request":(b["days"],b["coverage_token"])}
         if paged:proof_scope["retain_completed"]=retain_completed
         if snapshot_mode:
+            if long_policy is not None:proof_scope["long_policy"]=long_policy
             coverage=snapshot_pipeline.saved_snapshot_availability(self.market_reader,SnapshotWorkspace(),
                 owner,saved,prepared_snapshot,**archive_scope,**proof_scope)
         else:
@@ -334,7 +350,15 @@ class TradingMixin:
                     raise Denied("backtest_persistence_unavailable")
                 # The callback verified and persisted the exact result before
                 # the model was released; no second or legacy retention.
-                validate_candidate(coverage,candidate,scope)
+                if long_policy is not None:
+                    if (candidate.get("storage_format")!="paged_v1" or candidate.get("paging_available") is not True or
+                            type(candidate.get("report_bytes")) is not int or candidate["report_bytes"]>long_policy.max_report_bytes or
+                            type(candidate.get("summary_bytes")) is not int or candidate["summary_bytes"]>long_policy.max_summary_bytes or
+                            type(candidate.get("trade_count")) is not int or candidate["trade_count"]>long_policy.max_trades or
+                            type(candidate.get("chart_count")) is not int or candidate["chart_count"]>long_policy.max_charts):
+                        raise Denied("backtest_persistence_unavailable")
+                    validate_candidate(coverage,candidate.get("summary"),scope)
+                else:validate_candidate(coverage,candidate,scope)
                 return candidate
             if b["days"]==coverage["max_days"]:
                 # The request token and the retained evaluation must describe

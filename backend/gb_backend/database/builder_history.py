@@ -879,7 +879,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
                        compressed_prices=False, typed_source=False, experimental_weekly_typed=False, experimental_stream_typed=False,
-                       retain_completed=None,load_verified_snapshot=None):
+                       retain_completed=None,load_verified_snapshot=None,long_policy=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -898,6 +898,11 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if long_policy is not None:
+        from ..strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
+        if (type(long_policy) is not LongSavedBacktestPolicy or not callable(load_verified_snapshot)
+                or not auto or report_when is not None or (capture_report and not callable(retain_completed))):
+            raise ValueError("internal long Backtest requires trusted prepared model and paged output policy")
     if load_verified_snapshot is not None and (not callable(load_verified_snapshot) or not auto
             or private_archive is not None or compressed_prices or typed_source
             or experimental_weekly_typed or experimental_stream_typed):
@@ -913,7 +918,16 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     if type(experimental_stream_typed) is not bool or (experimental_stream_typed and not typed_source):
         raise ValueError("direct stream experiment requires typed central source")
     if auto:
-        first,last=_saved_window(scope,today)
+        if long_policy is None:
+            first,last=_saved_window(scope,today)
+        else:
+            if scope["instrument"] not in INSTRUMENTS or any(type(scope[k]) is not str for k in ("first","last")):
+                raise ValueError("invalid long saved Backtest archive scope")
+            first,last=(date.fromisoformat(scope[k]) for k in ("first","last"))
+            if ((first.isoformat(),last.isoformat())!=(scope["first"],scope["last"]) or
+                    not date(1990,1,1)<=first<=last<=today or
+                    (last-first).days+1>long_policy.input.calendar_days):
+                raise ValueError("outside internal long Backtest calendar policy")
         validated=scope
     else:
         validated,first,last=request_scope(scope,today=today)
@@ -966,7 +980,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                 D,receipt,expiry_dates=load_verified_snapshot()
                 if (receipt.get("state")!="stored_history" or
                         any(receipt.get("scope",{}).get(k)!=v for k,v in scope.items())
-                        or receipt.get("calendar_verified") is not True or receipt.get("gaps")!=[]):
+                        or receipt.get("calendar_verified") is not True or receipt.get("gaps")!=[]
+                        or (long_policy is not None and receipt.get("long_input_policy")!=long_policy.receipt()["input"])):
                     raise Denied("archive_coverage_changed")
             elif typed_source:
                 typed_series=data["_typed_series"]
@@ -1012,8 +1027,14 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             # only its exact receipt and already-materialized model.
             del data,by_id,expiry_dates
         result=engine.clean(engine.backtest(D,raw))
-        if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
-            raise ValueError("backtest result exceeds response budget; narrow the date range")
+        if long_policy is None:
+            if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
+                raise ValueError("backtest result exceeds response budget; narrow the date range")
+        else:
+            # Internal long result is never released as the legacy response.
+            # Bound exact report/trade/summary before the report receipt adds
+            # further metadata, then verify the final complete report again.
+            long_policy.validate_report(_saved_result(saved,receipt,result=result))
         if auto:
             skipped=result.get("meta",{}).get("skipped",{})
             # An IV/gap strategy filter intentionally removes sessions. The
@@ -1021,9 +1042,15 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             unsafe={reason:count for reason,count in skipped.items()
                     if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
             if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
-        if capture_report and (report_when is None or report_when(receipt)):
+        if long_policy is not None or capture_report and (report_when is None or report_when(receipt)):
             result["report"]=engine.backtest_job_report(D,raw,{"inst":saved["instrument"]},result)
             completed=_saved_result(saved,receipt,result=result)
+            if long_policy is not None:
+                long_policy.validate_report(completed)
+                if not capture_report:
+                    # Internal coverage proof ran the real whole model and
+                    # verified artifact limits. Do not return its large result.
+                    return dict(completed,result=None,internal_coverage_proof=True)
             if retain_completed is not None:
                 # Render synchronously while the exact engine/model/cache are
                 # still pinned by RUN_LOCK. No renderer may escape this scope.
