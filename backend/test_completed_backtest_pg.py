@@ -210,7 +210,8 @@ def exercise_core_100_upgrade(engine):
                 FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r"""),
                 dict(u=owner,r=run)).one()
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_109"
+            command.upgrade(config_for("core",connection=c),"core_109")
+            assert MigrationContext.configure(c).get_current_revision()=="core_109"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             after=c.execute(text("""SELECT report,input_snapshot,charts,created_at,storage_format,attempt_id
@@ -225,6 +226,67 @@ def exercise_core_100_upgrade(engine):
                 assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
             for table in ("model_snapshot_attempts","model_snapshot_frames","model_snapshot_frozen","model_snapshot_seals"):
                 assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
+            # Populate real predecessor pages as the unchanged runtime
+            # role, then audit them under Core110 without touching bytes.
+            from contextlib import contextmanager
+            from uuid import UUID
+            from gb_backend.strategy.pg_backtest_paged import retain_paged
+            @contextmanager
+            def same_rollback_transaction():
+                yield c
+            selected=uuid4()
+            report=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
+                result=dict(trades=[dict(net=130)],stats=dict(all=dict(net=130)),meta=dict(fixture=True)))
+            retained=retain_paged(same_rollback_transaction,owner,selected,"a"*64,before,
+                report,lambda t:{"0:0":{"fixture":True}},binding={"source":"b"*64},
+                recheck_binding=lambda c:{"source":"b"*64},max_archive_bytes=1024*1024,
+                max_charts=1,max_legs_per_trade=1,max_trades=1)
+            selected_header=c.execute(text("""SELECT storage_format,attempt_id
+                FROM gb_private.completed_backtest_reports WHERE run_id=:r"""),dict(r=selected)).one()
+            selected_attempt=selected_header[1]
+            assert selected_header[0]=="paged_v1" and selected_attempt is not None, tuple(selected_header)
+            c.execute(text("SELECT set_config('gb.backtest_attempt_id',:a,true)"),dict(a=str(selected_attempt)))
+            selected_page_counts=tuple(tuple(x) for x in c.execute(text("""SELECT kind,count(*)
+                FROM gb_private.backtest_paged_pages WHERE owner_id=:u AND run_id=:r AND attempt_id=:a
+                GROUP BY kind ORDER BY kind"""),dict(u=owner,r=selected,a=selected_attempt)).all())
+            assert selected_page_counts==(("chart",1),("trade",1)), selected_page_counts
+            selected_freeze=c.execute(text("""SELECT count(*) FROM gb_private.backtest_paged_freezes
+                WHERE owner_id=:u AND run_id=:r AND attempt_id=:a"""),
+                dict(u=owner,r=selected,a=selected_attempt)).scalar_one()
+            assert selected_freeze==1, selected_freeze
+            abandoned_run,abandoned_attempt=uuid4(),uuid4()
+            c.execute(text("SELECT set_config('gb.backtest_attempt_id',:a,true)"),dict(a=str(abandoned_attempt)))
+            c.execute(text("""INSERT INTO gb_private.backtest_paged_attempts
+                (owner_id,run_id,attempt_id,strategy_id,revision_hash,request_hash,input_snapshot,source_hash)
+                VALUES(:u,:r,:a,:s,:h,:d,CAST(:i AS jsonb),:source)"""),
+                dict(u=owner,r=abandoned_run,a=abandoned_attempt,s=UUID(saved["strategy_id"]),
+                  h=saved["snapshot_hash"],d="a"*64,i=json.dumps(settings),source="b"*64))
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_110"
+            selected_usage=c.execute(text("""SELECT reserved_bytes,charged_bytes,pages,pending,admitted
+                FROM gb_private.backtest_paged_attempt_usage WHERE attempt_id=:a"""),
+                dict(a=selected_attempt)).one()
+            abandoned_usage=c.execute(text("""SELECT reserved_bytes,charged_bytes,pages,pending,admitted
+                FROM gb_private.backtest_paged_attempt_usage WHERE attempt_id=:a"""),
+                dict(a=abandoned_attempt)).one()
+            print("CORE110 UPGRADE ACCOUNTING DIAGNOSTICS",dict(
+                predecessor_format=selected_header[0],predecessor_pages=selected_page_counts,
+                predecessor_freeze=selected_freeze,selected_usage=tuple(selected_usage),
+                abandoned_usage=tuple(abandoned_usage)),flush=True)
+            assert selected_usage[0]==selected_usage[1]>0 and tuple(selected_usage[2:])==(2,False,False), (
+                selected_page_counts,tuple(selected_usage))
+            assert abandoned_usage[0]==128*1024*1024 and abandoned_usage[1]>0 and tuple(abandoned_usage[2:])==(0,True,False), tuple(abandoned_usage)
+            assert tuple(c.execute(text("""SELECT global_bytes,owner_bytes,attempt_bytes,used_bytes,used_pending
+                FROM gb_private.backtest_paged_quota""")).one())==(0,0,0,selected_usage[0]+abandoned_usage[0],1)
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.backtest_attempt_id','',true)"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            assert read_owned(c,owner,str(selected))==retained
+            assert read_chart(c,owner,str(selected),0,0)=={"fixture":True}
+            assert read_owned(c,owner,str(run))["result"]==legacy_report["result"]
+            assert c.execute(text("""SELECT count(*) FROM gb_private.backtest_paged_attempts
+                WHERE run_id=:r"""),dict(r=abandoned_run)).scalar_one()==0
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(stranger)))
             assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports")).scalar_one()==0
             assert drawing_refs(c,stranger)==[]
@@ -232,4 +294,4 @@ def exercise_core_100_upgrade(engine):
             except Denied:pass
         finally:
             tx.rollback()
-    print("CORE 100 THROUGH 107 TO 109 UPGRADE PASS: saved revision, legacy chart and populated completed report preserved; no invented staged attempt; owner isolation",flush=True)
+    print("CORE 100 THROUGH 109 TO 110 UPGRADE PASS: saved revision, legacy charts and populated legacy/paged reports preserved; abandoned attempt reserved; disabled quota and owner isolation",flush=True)
