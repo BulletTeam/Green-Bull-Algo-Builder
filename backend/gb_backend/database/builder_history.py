@@ -15,6 +15,7 @@ from .derivative_plans import IST, WALL_EPOCH, completed_range, wall_bounds, epo
 from .derivative_identity import verify_identity
 from .derivative_reader import series_row
 from .reference_plans import digest
+from .retained_dataset_digest import streamed_dataset_digest
 
 MAX_DAYS = 31
 MAX_PARTITIONED_CALENDAR_DAYS = 732  # Input planning only; public Backtest cap remains MAX_DAYS.
@@ -360,10 +361,10 @@ def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None,premium_
     data,receipt=_dataset_receipt(scope,spot,contracts,options)
     if secondary_scope is not None:
         data["secondary"]=dict(scope=secondary_scope,rows=[_canonical_row(r) for r in secondary])
-        receipt.update(secondary_rows=len(secondary),dataset_sha256=digest(data))
+        receipt.update(secondary_rows=len(secondary),dataset_sha256=streamed_dataset_digest(data))
     if premium_context:
         data["option_calendar"]=option_calendar
-        receipt["dataset_sha256"]=digest(data)
+        receipt["dataset_sha256"]=streamed_dataset_digest(data)
     return data,receipt
 
 
@@ -374,7 +375,7 @@ def _dataset_receipt(scope,spot,contracts,options,**coverage):
               contracts=contracts,options=[_canonical_row(r) for r in options])
     receipt=dict(scope=scope,spot_rows=len(spot),option_contracts=len(contracts),option_rows=len(options),
                  state="no_spot_history" if not spot else "no_option_history" if scope["option_archive"] and not options else "stored_history",
-                 dataset_sha256=digest(dict(data,coverage=coverage)) if coverage else digest(data),spot_volume_unknown=sum(r["volume"] is None for r in spot),
+                 dataset_sha256=streamed_dataset_digest(dict(data,coverage=coverage)) if coverage else streamed_dataset_digest(data),spot_volume_unknown=sum(r["volume"] is None for r in spot),
                  option_volume_unknown=sum(r["volume"] is None or r["volume_zero_ambiguous"] for r in options),
                  option_oi_unknown=sum(r["oi"] is None or r["oi_zero_ambiguous"] for r in options),
                  option_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in options),
