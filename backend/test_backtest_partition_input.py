@@ -211,13 +211,19 @@ class PartitionReadTests(unittest.TestCase):
             pass
 
         references=[]
-        def option_read(c,scope,first,last,*,reviewed_days,excluded=None,expiry_scope=None):
+        def option_read(c,scope,first,last,*,reviewed_days,excluded=None,expiry_scope=None,eligibility_counts=False):
             cs,rows=self.option_read(c,scope,first,last,reviewed_days=reviewed_days,
                                      excluded={} if excluded is None else excluded,expiry_scope=expiry_scope)
             if excluded is not None:return cs,rows
             cs=TrackedList(TrackedRow(r) for r in cs)
             rows=TrackedList(TrackedRow(r) for r in rows)
             references.extend(weakref.ref(v) for v in [cs,rows,*cs,*rows])
+            if eligibility_counts:
+                counted={}
+                for row in rows:
+                    key=(row["trade_day"],row["series_id"])
+                    counted[key]=counted.get(key,0)+1
+                return cs,counted
             return cs,rows
 
         def spot_read(c,scope,first,last,*,reviewed_days,excluded=None):
@@ -436,7 +442,7 @@ class PartitionReadTests(unittest.TestCase):
             def __iter__(self):return iter(self.factory())
             def close(self):self.closed+=1
 
-        def run(factory,stream,cap=10):
+        def run(factory,stream,cap=10,counts=False):
             c=Mock()
             source=Result(factory)
             c.execute.side_effect=[Result(lambda:iter([contract])),source]
@@ -444,7 +450,8 @@ class PartitionReadTests(unittest.TestCase):
             with patch.object(h,"series_row",side_effect=lambda row:row),patch.object(h,"MAX_OPTION_ROWS",cap):
                 try:
                     out=h._option_rows(c,scope,FIRST,FIRST,reviewed_days={FIRST},excluded=excluded,
-                        **({"expiry_scope":(FIRST,FIRST)} if stream else {}))
+                        **({"expiry_scope":(FIRST,FIRST)} if stream else {}),
+                        **({"eligibility_counts":True} if counts else {}))
                 except (ValueError,OSError) as exc:out=(type(exc),str(exc))
             self.assertEqual(c.execute.call_count,2)
             calls=c.execute.call_args_list
@@ -478,8 +485,61 @@ class PartitionReadTests(unittest.TestCase):
                 streamed=run(factory,True,cap)
                 self.assertEqual(streamed,legacy)
                 self.assertEqual(streamed[1].get(FIRST.isoformat(),0),count)
-                if error:self.assertEqual(streamed[0][1],error)
-                else:self.assertEqual(streamed[0],([contract],[base[0]]))
+                counted=run(factory,True,cap,counts=True)
+                self.assertEqual(counted[1:],legacy[1:])
+                if error:
+                    self.assertEqual(streamed[0][1],error)
+                    self.assertEqual(counted[0],legacy[0])
+                else:
+                    self.assertEqual(streamed[0],([contract],[base[0]]))
+                    self.assertEqual(counted[0],([contract],{(FIRST,contract["series_id"]):1}))
+
+        # This internal mode cannot silently summarize manual/raw or a
+        # partial horizon with different expiry identity.
+        with patch.object(h,"q") as query:
+            for kw in ({},{"expiry_scope":(FIRST,FIRST),"reviewed_days":None},
+                       {"expiry_scope":(FIRST,LAST),"reviewed_days":{FIRST}}):
+                with self.subTest(kw=kw),self.assertRaisesRegex(ValueError,"invalid central eligibility count scope"):
+                    h._option_rows(self.connection,scope,FIRST,FIRST,eligibility_counts=True,**kw)
+            query.assert_not_called()
+            contracts,counts=h._option_rows(self.connection,scope,FIRST,FIRST,
+                eligibility_counts=True,expiry_scope=(FIRST,FIRST),reviewed_days=set())
+            self.assertEqual((contracts,counts),([],{}))
+            query.assert_not_called()
+
+    def test_central_eligibility_counts_keep_exact_contract_right_and_session(self):
+        ce,pe=self.contracts
+        another_pe=upstox_option_identity("NSE_FO|fixture_PE_other","N50",
+                                         pe["expiry"],"105","PE",1,5,"FIXTURE PE OTHER")
+        all_contracts=[ce,pe,another_pe]
+        raw=[]
+        for day in sorted(DAYS):
+            part=self.options[day]
+            pe_rows=[r for r in part if r["series_id"]==pe["series_id"]]
+            # 374 observations of one PE + 1 of a different strike do not
+            # establish any fully covered PE contract on that day.
+            raw.extend(r for r in part if r is not pe_rows[-1])
+            raw.append(dict(pe_rows[-1],series_id=another_pe["series_id"]))
+        raw.sort(key=lambda r:(r["series_id"],r["ts"],r["revision_epoch"]))
+        q1=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:all_contracts))
+        q2=Mock()
+        q2.mappings.return_value.all.return_value=raw
+        q2.mappings.return_value.yield_per.return_value=iter(raw)
+        saved=dict(strategy_id="saved-fixture",snapshot_hash="a"*64,instrument="N50",
+            settings=dict(general={"from":BODY["first"],"to":BODY["last"]},cases=[
+                dict(on=True,legs=[dict(opt="CE"),dict(opt="PE")])]))
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=self.calendar), \
+             patch.object(h,"q",side_effect=[q1,q2]),patch.object(h,"series_row",side_effect=lambda x:x), \
+             patch.object(h,"_spot_rows") as spot,patch.object(h,"run_saved_backtest") as proof:
+            coverage=h.saved_backtest_availability(self.pool,saved,today=TODAY,archive_end=BODY["last"])
+        self.assertEqual(coverage["reason"],"no_complete_exact_option_archive_in_checked_window")
+        self.assertIsNone(coverage["coverage_token"])
+        self.assertEqual(coverage["covered_dates"],[])
+        spot.assert_not_called()
+        proof.assert_not_called()
+        q2.mappings.return_value.yield_per.assert_called_once_with(2048)
+        q2.mappings.return_value.all.assert_not_called()
+        q2.close.assert_called_once_with()
 
     def test_two_partial_sources_never_form_a_complete_window(self):
         def partial(c, scope, a, b, **kw):

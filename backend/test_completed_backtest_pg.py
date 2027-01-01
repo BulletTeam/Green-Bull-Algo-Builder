@@ -1,5 +1,5 @@
 """GB-09-09 real PostgreSQL workspace acceptance; no broker or live data."""
-from datetime import date
+from datetime import date,timedelta
 import hashlib
 import json
 from uuid import uuid4
@@ -35,7 +35,6 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         spot=spot,contracts=[dict(series_id="a"*64,expiry=expiry,option_type="CE",strike="24000",lot_size=65)],
         options=options)
     data,receipt=h._dataset_receipt(data["scope"],spot,data["contracts"],options,reviewed_open_dates=[day])
-    option_rows=[dict(r,trade_day=date.fromisoformat(day)) for r in options]
     settings=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",max_trades=1,slip=0.0,brokerage=0,charges_pct=0),
         ind={},cases=[dict(on=True,trigger="time",entry_time="09:20",entry=[],exit=[],action="BUY",opt="CE",
                          sl={"mode":"none","val":0},tp={"mode":"none","val":0})])
@@ -45,11 +44,15 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
     base="/api/workspace/backtest/"
     # Synthetic observations, actual pricing/evaluation/receipt/chart code,
     # actual authenticated API + migrated PostgreSQL. No provider requests.
+    def eligibility(*args,**kwargs):
+        assert kwargs["eligibility_counts"] is True
+        assert kwargs["expiry_scope"]==(date.fromisoformat(day)-timedelta(days=h.MAX_DAYS-1),date.fromisoformat(day))
+        return data["contracts"],{(date.fromisoformat(day),data["contracts"][0]["series_id"]):375}
     with patch.object(auth,"market_reader",reader),patch.object(private_upstox_backtest,"route",return_value=None), \
          patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
          patch("gb_backend.market_data.chart_sessions.reviewed_calendar_day",
                side_effect=lambda _,segment,d:dict(status="open",spans=[[555,930]]) if d==day else dict(status="closed",spans=[])), \
-         patch.object(h,"_option_rows",return_value=(data["contracts"],option_rows)), \
+         patch.object(h,"_option_rows",side_effect=eligibility), \
          patch.object(h,"_spot_rows",return_value=spot), \
          patch.object(h,"_automatic_history",return_value=(data,receipt)) as read, \
          patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
