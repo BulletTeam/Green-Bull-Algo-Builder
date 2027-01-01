@@ -210,6 +210,21 @@ def exercise_derivatives(pools,root):
             assert isinstance(name,str) and name,("partition must use psycopg named cursor",name)
             assert opts.get("yield_per")==opts.get("max_row_buffer")==2048
             assert opts.get("stream_results") is True and result.closed
+        # Compare compact eligibility evidence against the independently
+        # read raw rows and exact contract identities in real disposable PG.
+        checked_days={f+dt.timedelta(days=i) for i in range((l-f).days+1)}
+        expected_counts={}
+        for row in expected_rows:
+            key=(row["trade_day"],row["series_id"])
+            expected_counts[key]=expected_counts.get(key,0)+1
+        with spy_patch.object(bh,"q",side_effect=witnessed_query) as count_queries:
+            summary_contracts,summary=bh._option_rows(c,dataset_request,f,l,
+                reviewed_days=checked_days,expiry_scope=(f,l),eligibility_counts=True)
+        assert summary_contracts==expected_contracts and summary==expected_counts and sum(summary.values())==n
+        assert len(count_queries.call_args_list)==2
+        name,opts,result=cursor_witness[-1]
+        assert name and result.closed and opts.get("yield_per")==2048
+        print("CENTRAL ELIGIBILITY COUNTS PG PASS: exact per-day/series counts and canonical contract rights, same bounded named cursor, no raw option list",flush=True)
         # Real overflow must fail with the bounded raw-cap reason, close its
         # server cursor, and not poison the existing read-only transaction.
         with spy_patch.object(bh,"MAX_OPTION_ROWS",1),spy_patch.object(bh,"q",side_effect=witnessed_query):

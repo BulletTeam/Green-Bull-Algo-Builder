@@ -277,11 +277,15 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.saved["settings"]["general"].update({"from":day,"to":day})
         self.host.market_reader=SimpleNamespace(service="reader",transaction=lambda:nullcontext(
             SimpleNamespace(exec_driver_sql=lambda sql:None)))
+        def eligibility(*args,**kwargs):
+            self.assertTrue(kwargs["eligibility_counts"])
+            self.assertEqual(kwargs["expiry_scope"],(date.fromisoformat(day),date.fromisoformat(day)))
+            return contracts,{(date.fromisoformat(day),contracts[0]["series_id"]):375}
         with patch.object(revision_review,"owned_revision",return_value=self.saved), \
              patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
              patch("gb_backend.market_data.chart_sessions.reviewed_calendar_day",
                    return_value=dict(status="open",spans=[[555,930]])), \
-             patch.object(builder_history,"_option_rows",return_value=(contracts,options)), \
+             patch.object(builder_history,"_option_rows",side_effect=eligibility), \
              patch.object(builder_history,"_spot_rows",return_value=spot), \
              patch.object(builder_history,"_automatic_history",return_value=(data,receipt)) as read, \
              patch.object(engine,"backtest",wraps=engine.backtest) as evaluate, \

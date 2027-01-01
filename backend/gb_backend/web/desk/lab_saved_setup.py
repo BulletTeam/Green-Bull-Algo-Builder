@@ -118,7 +118,7 @@ function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_s
      c.legs.some((leg,j)=>!dockSetupSameLeg(leg,expected.legs[j])))return false;
  }
  for(const d of r.days)for(const c of d.cases){
-  if(c.state.length>100||dockSetupLegEvidence(r,d,c,r.cases[c.case_index],review.cases[c.case_index].legs)===null)return false;
+  if(c.state.length>100||dockSetupLegEvidence(r,d,c,r.cases[c.case_index],review.cases[c.case_index].legs)===null||!dockSavedSetupCaseWitness(r,d.day,c.case_index))return false;
  }
  return true;
 }
