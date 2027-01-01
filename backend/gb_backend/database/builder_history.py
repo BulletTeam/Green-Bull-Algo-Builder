@@ -408,7 +408,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
     if pool.service!="reader":raise ValueError("market reader required")
     scope=dict(body,spot_source=None,option_archive="upstox_option")
     days=[first+timedelta(days=i) for i in range((last-first).days+1)]
-    expected=set();expected_days=set();gaps=[];witness={};candidates={}
+    expected=set();expected_days=set();gaps=[];witness={}
     def unavailable(state):
         return None,dict(scope=scope,state=state,gaps=gaps,source_policy="one_complete_spot_archive",
                          spot_rows=0,option_rows=0,coverage_verified=False,calendar_verified=False,
@@ -416,6 +416,20 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
     if last==today:
         gaps.append(dict(date=last.isoformat(),reason="same_day_archive_publication_unverified"))
         return unavailable("history_unavailable")
+
+    if private_archive is None:
+        # The saved route retains its public cap. Partitioning changes only
+        # the bounded reads, never the admitted history window or engine.
+        if (first,last)!=_saved_window(body,today):
+            raise ValueError("historical scope does not match archive bounds")
+        from ..strategy.backtest_partition_input import read_partitioned_saved_history
+        data,receipt=read_partitioned_saved_history(pool,body,today=today,partition_days=28)
+        if data is None:
+            # Preserve the saved route's existing unavailable receipt contract.
+            reason=receipt.pop("reason")
+            if reason=="no_reviewed_open_sessions":
+                receipt["state"]=reason
+        return data,receipt
 
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -455,47 +469,6 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
             return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
                 source_policy="owner_private_upstox",reviewed_open_dates=sorted(d.isoformat() for d in expected_days),
                 calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
-        # Stable tie break prefers the canonical Upstox acquisition evidence.
-        # A partial provider never fills holes in another provider's history.
-        spot_excluded={}
-        for source in (UPSTOX_SOURCE,SOURCE):
-            source_excluded={}
-            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days,
-                                excluded=source_excluded)
-            except ValueError:
-                candidates[source]=dict(rows=[],seen=set(),invalid=True)
-                continue
-            selected=[r for r in rows if r["minute"] in expected]
-            seen={r["minute"] for r in selected}
-            candidates[source]=dict(rows=selected,seen=seen,invalid=False)
-            if expected==seen:
-                scope["spot_source"]=source;spot=selected;spot_excluded=source_excluded;break
-        else:
-            best=max(candidates,key=lambda key:len(candidates[key]["seen"]))
-            missing=expected-candidates[best]["seen"]
-            for day in sorted(expected_days):
-                n=sum(m//1440==(day-EPOCH).days for m in missing)
-                if n:gaps.append(dict(date=day.isoformat(),reason="missing_archived_spot_minutes",missing_minutes=n))
-            return unavailable("history_unavailable")
-        excluded={}
-        try:contracts,options=_option_rows(c,scope,first,last,reviewed_days=expected_days,excluded=excluded)
-        except ValueError:
-            gaps.extend(dict(date=day.isoformat(),reason="unsupported_archived_option_evidence")
-                        for day in sorted(expected_days))
-            return unavailable("history_unavailable")
-        options=[r for r in options if r["trade_day"] in expected_days]
-        present={r["trade_day"] for r in options}
-        for day in sorted(expected_days-present):
-            gaps.append(dict(date=day.isoformat(),reason="missing_exact_archived_options"))
-        if gaps:return unavailable("history_unavailable")
-        retained={r["series_id"] for r in options}
-        contracts=[r for r in contracts if r["series_id"] in retained]
-    return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
-        source_policy="one_complete_spot_archive",reviewed_open_dates=sorted(day.isoformat() for day in expected_days),
-        calendar_evidence=witness,reviewed_spot_minutes=len(expected),
-        excluded_outside_reviewed_session=excluded,
-        **({"excluded_spot_outside_reviewed_session":spot_excluded} if spot_excluded else {}),gaps=[])
-
 
 def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None):
     """Prove selectable trading days within a requested completed archive cutoff."""
