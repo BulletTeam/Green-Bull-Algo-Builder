@@ -4396,7 +4396,8 @@ function renderPresets() {
       return true;
     }catch(e){try{popup.close();}catch(_){}throw e;}
   }
-  async function copyEditSavedStrategy(item,button){
+  async function openSavedStrategyDraft(item,button,copy){
+    const action=copy?'Copy':'Load';
     const say=message=>{librarySelection.message=message;selectionStatus.textContent=message;};
     if(librarySelection.busy||librarySelection.mode||button.disabled||META.vault!==V||
       VLT.folder==='__trash'||!visibleItems.includes(item))return;
@@ -4404,7 +4405,9 @@ function renderPresets() {
     const scope=META,priorDraft=S,priorJson=JSON.stringify(S),priorActive=VLT.active;
     const origin={id:item.id,name:item.name,folder:item.folder,updated:item.updated};
     if(typeof origin.updated!=='string'||!origin.updated){say('Saved record identity unavailable. Refresh Library first.');return;}
-    if(!confirm('Copy and edit '+origin.name+' as a new draft? This replaces the current working draft; the saved original is unchanged.'))return;
+    const prompt=copy?'Copy and edit '+origin.name+' as a new draft? This replaces the current working draft; the saved original is unchanged.':
+      'Load '+origin.name+' for editing? This replaces the current working draft. The saved strategy changes only if you explicitly update it.';
+    if(!confirm(prompt))return;
     let raw,activeRaw;
     try{raw=localStorage.getItem('ab_S2');activeRaw=localStorage.getItem('gb_active_id');}
     catch(_){say('Browser draft storage unavailable; current draft unchanged.');return;}
@@ -4412,35 +4415,64 @@ function renderPresets() {
     try{
       const receipt=await api('/api/vault/get',{id:origin.id});
       if(META!==scope||META.vault!==V||CUR_TAB!=='pre'||S!==priorDraft||JSON.stringify(S)!==priorJson||
-        VLT.active!==priorActive||!root.contains(button)||!visibleItems.includes(item)||librarySelection.busy||librarySelection.mode){
-        say('Copy not opened: the draft or Library changed.');return;
+        VLT.active!==priorActive||!root.contains(button)||!visibleItems.includes(item)||librarySelection.busy||librarySelection.mode||
+        (typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY)){
+        say(action+' not opened: the draft or Library changed.');return;
       }
       if(!receipt||receipt.error||receipt.deleted||receipt.id!==origin.id||receipt.name!==origin.name||
         receipt.folder!==origin.folder||receipt.updated!==origin.updated||!receipt.settings||
         typeof receipt.settings!=='object'||Array.isArray(receipt.settings)||
         !receipt.settings.general||typeof receipt.settings.general!=='object'||Array.isArray(receipt.settings.general)||
         !receipt.settings.ind||typeof receipt.settings.ind!=='object'||Array.isArray(receipt.settings.ind)||!Array.isArray(receipt.settings.cases)){
-        say('Copy not opened: saved strategy receipt does not match. Refresh Library.');return;
+        say(action+' not opened: saved strategy receipt does not match. Refresh Library.');return;
       }
-      const copied=fixSettings(JSON.parse(JSON.stringify(receipt.settings)));
-      if(typeof gbDraftCompatible==='function'&&!gbDraftCompatible(copied,META.defaults)){
-        say('Copy not opened: saved strategy settings cannot be restored.');return;
+      const opened=fixSettings(JSON.parse(JSON.stringify(receipt.settings)));
+      if(typeof gbDraftCompatible==='function'&&!gbDraftCompatible(opened,META.defaults)){
+        say(action+' not opened: saved strategy settings cannot be restored.');return;
       }
-      const candidate=JSON.stringify(copied);
+      const candidate=JSON.stringify(opened);
       if(localStorage.getItem('ab_S2')!==raw||localStorage.getItem('gb_active_id')!==activeRaw){
-        say('Copy not opened: browser draft changed in another window.');return;
+        say(action+' not opened: browser draft changed in another window.');return;
       }
-      // Detach the previous saved identity before writing a different working
-      // draft; never let a copy update the source strategy via stale active ID.
+      // Before replacing the draft, detach the old saved identity. An active
+      // ID may be attached only after the exact replacement is stored.
       localStorage.removeItem('gb_active_id');
       if(localStorage.getItem('gb_active_id')!==null)throw Error('Active pointer not cleared');
       VLT.active=null;VLT.copyOrigin=null;VLT.copyDraft=null;
       localStorage.setItem('ab_S2',candidate);
       if(localStorage.getItem('ab_S2')!==candidate)throw Error('Draft write not confirmed');
-      S=copied;VLT.copyOrigin=origin;VLT.copyDraft=copied;VLT.folder=origin.folder;
+      S=opened;
+      let pointerUncertain=false;
+      if(copy){VLT.copyOrigin=origin;VLT.copyDraft=opened;VLT.folder=origin.folder;}
+      else{
+        // If another window changes either value, leave the draft detached.
+        // Only attach the active ID after both storage values are confirmed.
+        let attemptedPointerWrite=false;
+        try{
+          if(localStorage.getItem('ab_S2')===candidate&&localStorage.getItem('gb_active_id')===null){
+            attemptedPointerWrite=true;
+            localStorage.setItem('gb_active_id',origin.id);
+            if(localStorage.getItem('gb_active_id')===origin.id&&localStorage.getItem('ab_S2')===candidate)VLT.active=origin.id;
+          }
+        }catch(_){}
+        if(attemptedPointerWrite&&VLT.active!==origin.id){
+          // Our write may have succeeded before readback failed. Do not
+          // leave that pointer attached to a different draft on reload,
+          // and never remove a different ID selected in another window.
+          try{
+            if(localStorage.getItem('gb_active_id')===origin.id){
+              localStorage.removeItem('gb_active_id');
+              if(localStorage.getItem('gb_active_id')===origin.id)pointerUncertain=true;
+            }
+          }catch(_){pointerUncertain=true;}
+        }
+      }
       renderBuild();showTab('build');
-      $('#status').textContent='Editing a new draft from '+origin.name+'. Saved original unchanged.';
-    }catch(_){say('Copy not confirmed. Current saved strategy is unchanged; check browser draft storage before retrying.');}
+      $('#status').textContent=copy?'Editing a new draft from '+origin.name+'. Saved original unchanged.':
+        VLT.active===origin.id?'Loaded '+origin.name+'. Saved settings unchanged until you update.':
+          pointerUncertain?'Loaded a detached draft from '+origin.name+'. Browser active identity could not be cleared or verified. Update unavailable; keep this page open and resolve storage before reloading.':
+          'Loaded a detached draft from '+origin.name+'. Browser active identity could not be confirmed; update unavailable.';
+    }catch(_){say(action+' not confirmed. Current saved strategy is unchanged; check browser draft storage before retrying.');}
     finally{button.disabled=false;}
   }
   async function showSavedStrategy(item){
@@ -4600,9 +4632,9 @@ function renderPresets() {
             row.append(pick,paper);
           }else row.append(h('span',{class:'note'},'Paper: save a new revision for this instrument.'));
         }
-        const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
-        row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
-          h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
+        const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>openSavedStrategyDraft(it,copyEdit,true)}},'Copy & Edit');
+        const load=h('button',{class:'btn p s',type:'button','aria-label':'Load strategy '+it.name,on:{click:()=>openSavedStrategyDraft(it,load,false)}},'লোড');
+        row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),load,
           h('button',{class:'btn s',type:'button','aria-label':'Move strategy '+it.name,disabled:librarySelection.busy||librarySelection.refreshRequired,on:{click:()=>{
             // Use exactly the same confirmed move and readback flow as a bulk
             // selection; the old free-text prompt bypassed receipt verification.
