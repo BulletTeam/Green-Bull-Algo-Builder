@@ -84,3 +84,17 @@ def read_result_trade_page(c, owner, run_id, page_ordinal):
         c,owner,rid,parent["attempt_id"],"trade",desc))
     return dict(_scope(rid,row),report_sha256=m.report_sha256,report_bytes=m.report_bytes,
         trade_count=m.trade_count,trade_page_count=len(m.pages),page=asdict(desc),trades=items)
+
+
+def previous_result_summary(c,owner,run_id,digest,strategy_id,revision):
+    """Exact internal paged replay without loading a complete old report."""
+    rid=reports.parse_run_id(run_id) if type(run_id) is str else run_id
+    if type(rid) is not UUID:raise Denied("invalid_backtest_run")
+    row=reports._q(c,"""SELECT strategy_id,revision_hash,request_hash,storage_format
+        FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r""",
+        u=owner,r=rid).mappings().first()
+    if row is None:return None
+    if (row["request_hash"]!=digest or str(row["strategy_id"])!=str(strategy_id)
+            or row["revision_hash"]!=revision or row["storage_format"]!=paged.PAGED):
+        raise Denied("backtest_run_conflict")
+    return read_result_summary(c,owner,rid)
