@@ -1904,6 +1904,13 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_derivative_ci import exercise_derivatives
         exercise_derivatives(pools,Path(tmp.name))
+        from test_backtest_model_snapshot_pg import exercise_model_snapshot_storage
+        fixture_admin=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,
+            host="127.0.0.1",port=port,database="gb_core"),hide_parameters=True)
+        try:
+            exercise_model_snapshot_storage(pools,fixture_admin)
+        finally:
+            fixture_admin.dispose()
         # Earlier HTTP suites intentionally exercise login throttling and
         # repeated sign-ins. The browser suite gets its own quota on this
         # disposable cluster only; production rate limits are unchanged.

@@ -44,6 +44,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_106').down_revision, 'core_105')
         self.assertEqual(revisions.get_revision('core_107').down_revision, 'core_106')
         self.assertEqual(revisions.get_revision('core_108').down_revision, 'core_107')
+        self.assertEqual(revisions.get_revision('core_109').down_revision, 'core_108')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -61,7 +62,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_108', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_109', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -159,6 +160,27 @@ class Tests(unittest.TestCase):
         self.assertNotIn('DROP TABLE',sql)
         self.assertNotIn('UPDATE gb_private.completed_backtest_reports',sql)
         self.assertIn("SET version_num='core_108'",sql)
+
+    def test_model_snapshot_migration_is_private_quota_fenced_and_append_only(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_108:core_109',sql=True)
+        sql=output.getvalue()
+        for name in ('model_snapshot_attempts','model_snapshot_frames','model_snapshot_frozen','model_snapshot_seals'):
+            table='gb_private.'+name
+            self.assertIn('CREATE TABLE '+table,sql)
+            self.assertIn('GRANT SELECT,INSERT ON '+table+' TO gb_core_runtime',sql)
+            self.assertIn('ALTER TABLE '+table+' FORCE ROW LEVEL SECURITY',sql)
+            self.assertNotIn('GRANT UPDATE ON '+table,sql)
+            self.assertNotIn('GRANT DELETE ON '+table,sql)
+        self.assertIn('VALUES(true,0,0,0,0,0,0)',sql)
+        self.assertIn("current_setting('gb.model_snapshot_attempt_id',true)",sql)
+        self.assertIn("encode(sha256(payload),'hex')=packed_sha256",sql)
+        self.assertIn("encode(sha256(manifest),'hex')=manifest_sha256",sql)
+        self.assertIn('CREATE TRIGGER append_model_snapshot_frame',sql)
+        self.assertIn('CREATE TRIGGER freeze_model_snapshot',sql)
+        self.assertIn('SECURITY DEFINER SET search_path=pg_catalog',sql)
+        self.assertNotIn('DROP TABLE',sql)
+        self.assertIn("SET version_num='core_109'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()
