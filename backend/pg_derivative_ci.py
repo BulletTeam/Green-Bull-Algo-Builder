@@ -319,6 +319,8 @@ def exercise_derivatives(pools,root):
         weekly_days=[dt.date(2026,9,1)+dt.timedelta(days=i) for i in range(9)]
         weekly_rows=[(12,wall(d.isoformat(),m),10000,10100,9900,10000,500,1500)
                      for d in weekly_days if d.weekday()<5 for m in range(555,930)]
+        # One retained non-continuous-session print must be counted, not used.
+        weekly_rows.append((12,wall("2026-09-01",931),10000,10100,9900,10000,500,1500))
         c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
                   (12,"NSE_FO|91401|10-09-2026","N50","2026-09-10",26000,
                    "CE",1,65,"SYNTHETIC CI NIFTY 26000 CE"))
@@ -708,12 +710,60 @@ def exercise_typed_seven_day_partitions(pools,archive):
     # partition issues minute rows and outside-session count queries. Each
     # option partition issues distinct contracts and observations queries.
     outputs=[]
-    for typed,weekly in ((False,False),(True,False),(True,True)):
-        with (patch.object(bh,"q",wraps=bh.q) as sql,
-              patch.object(bh,"_option_rows",wraps=bh._option_rows) as options):
+    model_digests=[]
+    original_query=bh.q
+    original_option_rows=bh._option_rows
+    original_model=bh.builder_input
+    for typed,weekly,direct in ((False,False,False),(True,False,False),
+                                (True,True,False),(True,True,True)):
+        cursors=[]
+        transport_rows=[]
+        class ObservedMappings:
+            def __init__(self,mappings,record):
+                self.mappings=mappings
+                self.record=record
+            def yield_per(self,batch):
+                self.record["batch"]=batch
+                for row in self.mappings.yield_per(batch):
+                    self.record["yielded"]+=1
+                    yield row
+            def all(self):
+                raise AssertionError("option cursor must not use buffered all()")
+        class ObservedResult:
+            def __init__(self,result):
+                self.result=result
+                self.record=dict(batch=None,yielded=0,closed=0)
+                cursors.append(self.record)
+            def mappings(self):
+                return ObservedMappings(self.result.mappings(),self.record)
+            def close(self):
+                self.record["closed"]+=1
+                return self.result.close()
+        def query(connection,statement,**params):
+            result=original_query(connection,statement,**params)
+            if "SELECT b.series_id,b.ts,b.trade_day" in statement:
+                return ObservedResult(result)
+            return result
+        def observe_options(*args,**kwargs):
+            contracts,rows=original_option_rows(*args,**kwargs)
+            if direct:
+                assert kwargs.get("typed_consumer") is not None and isinstance(rows,dict)
+                transport_rows.append(None)
+            else:
+                assert isinstance(rows,list)
+                transport_rows.append(len(rows))
+            return contracts,rows
+        def observe_model(data,engine,**kwargs):
+            model=original_model(data,engine,**kwargs)
+            model_digests.append(engine.replay_dataset_digest(model))
+            return model
+        with (patch.object(bh,"q",side_effect=query) as sql,
+              patch.object(bh,"_option_rows",side_effect=observe_options) as options,
+              patch.object(bh,"builder_input",side_effect=observe_model)):
             result=bh.run_saved_backtest(read,saved,scope,today=clock,capture_report=True,
                     **({"typed_source":True,"compressed_prices":True,
-                        "experimental_weekly_typed":weekly} if typed else {}))
+                        "experimental_weekly_typed":weekly,
+                        "experimental_stream_typed":direct} if typed else {}))
         bounds=[(call.args[2],call.args[3]) for call in options.call_args_list]
         assert bounds==([(a,a+dt.timedelta(days=6)),(a+dt.timedelta(days=7),b)]
                          if weekly else [(a,b)]),bounds
@@ -731,10 +781,15 @@ def exercise_typed_seven_day_partitions(pools,archive):
                    for _,params in contract_sql)
         assert all((params["lo"],params["hi"])==plans.epoch_bounds(*bound)
                    for (_,params),bound in zip(bar_sql,bounds))
+        assert len(cursors)==len(bounds) and all(c["batch"]==2048 and c["closed"]==1 for c in cursors)
+        assert sum(c["yielded"] for c in cursors)==len(opens)*375+1
+        assert (transport_rows==[None,None] if direct else sum(transport_rows)==len(opens)*375)
         assert result["backtest_performed"] and result["dataset"]["option_rows"]==len(opens)*375
+        assert result["dataset"]["excluded_outside_reviewed_session"]=={first:1}
         assert result["result"]["trades"] and result["_completed_charts"]
         outputs.append(result)
-    assert outputs[0]==outputs[1]==outputs[2]
+    assert outputs[0]==outputs[1]==outputs[2]==outputs[3]
+    assert len(model_digests)==4 and len(set(model_digests))==1
     # Preview and full token proof through the same route implementation.
     original_run=bh.run_saved_backtest
     eager=bh.saved_backtest_availability(read,saved,today=clock)
@@ -743,12 +798,13 @@ def exercise_typed_seven_day_partitions(pools,archive):
     eager_full=bh.saved_backtest_availability(read,saved,today=clock,full_window_request=req)
     def typed_run(*args,**kwargs):
         return original_run(*args,typed_source=True,compressed_prices=True,
-                            experimental_weekly_typed=True,**kwargs)
+                            experimental_weekly_typed=True,experimental_stream_typed=True,**kwargs)
     with patch.object(bh,"run_saved_backtest",side_effect=typed_run):
         typed=bh.saved_backtest_availability(read,saved,today=clock)
         typed_full=bh.saved_backtest_availability(read,saved,today=clock,full_window_request=req)
     assert eager==typed and eager_full==typed_full and eager_full["_full_window_candidate"]
     print("TYPED SEVEN-DAY PG PARTITION PASS: exact separate timestamp SQL, global expiry, tokens, canonical receipt, saved report/charts",flush=True)
+    print("TYPED DIRECT STREAM PG PASS: actual yield_per2048, cursor close, no raw transport list, excluded evidence, exact model/receipt/tokens/report/charts",flush=True)
 
 
 def exercise_dhan_option_receipts(pools):

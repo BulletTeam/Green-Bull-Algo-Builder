@@ -130,7 +130,8 @@ class CanonicalOptionFragments:
         self._frame_count += 1
         buffer.clear()
 
-    def append_partition(self, first, last, rows, *, series_ids, excluded=None):
+    def append_partition(self, first, last, rows, *, series_ids, excluded=None,
+                         deferred_exclusions=False):
         if self._state != "collecting":
             raise ValueError("canonical option fragments not collecting")
         try:
@@ -146,14 +147,20 @@ class CanonicalOptionFragments:
                 self._known.add(identity)
                 if len(self._known) > self._max_series:
                     raise ValueError("canonical option identity budget exceeded")
+            if (type(deferred_exclusions) is not bool or
+                    (deferred_exclusions and type(excluded) is not dict)):
+                raise ValueError("invalid deferred exclusions")
             excluded = {} if excluded is None else excluded
-            if type(excluded) is not dict or any(
-                    key not in {day.isoformat() for day in days} or
-                    not _positive_int(value) for key, value in excluded.items()):
-                raise ValueError("invalid excluded session evidence")
-            self._raw_rows += sum(excluded.values())
-            if self._raw_rows > self._max_rows:
-                raise ValueError("canonical option raw row budget exceeded")
+            def count_exclusions():
+                if type(excluded) is not dict or any(
+                        key not in {day.isoformat() for day in days} or
+                        not _positive_int(value) for key, value in excluded.items()):
+                    raise ValueError("invalid excluded session evidence")
+                self._raw_rows += sum(excluded.values())
+                if self._raw_rows > self._max_rows:
+                    raise ValueError("canonical option raw row budget exceeded")
+            if not deferred_exclusions:
+                count_exclusions()
             previous = None
             current = None
             present = set()
@@ -211,6 +218,8 @@ class CanonicalOptionFragments:
                 buffer.extend(encoded)
                 self._rows += 1
             self._flush(current, buffer)
+            if deferred_exclusions:
+                count_exclusions()
             if present != days:
                 raise ValueError("missing exact archived options for reviewed day")
             self._next += 1

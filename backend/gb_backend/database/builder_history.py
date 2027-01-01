@@ -218,7 +218,7 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     return [dict(r) for r in rows]
 
 
-def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None,expiry_scope=None,eligibility_counts=False):
+def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None,expiry_scope=None,eligibility_counts=False,typed_consumer=None):
     """Select archive inputs without modifying their original records.
 
     Only an automatic backtest with exact, paired session evidence can
@@ -231,6 +231,10 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
     if eligibility_counts and (expiry_scope!=(first,last) or reviewed_days is None or
             exact_keys is not None or scope["option_archive"]!="upstox_option"):
         raise ValueError("invalid central eligibility count scope")
+    if typed_consumer is not None and (not callable(typed_consumer) or eligibility_counts
+            or expiry_scope is None or not reviewed_days or exact_keys is not None
+            or type(excluded) is not dict or scope["option_archive"]!="upstox_option"):
+        raise ValueError("invalid typed option stream scope")
     if scope["option_archive"] is None:return [],[]
     # For a partition of one previously reviewed global interval, only
     # observation timestamps are narrowed. Keep the original whole-window
@@ -291,7 +295,9 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
             raise ValueError("unexpected exact setup option key")
         if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
         keys.add(key)
-    if not contracts:return [],{} if eligibility_counts else []
+    if not contracts:
+        if typed_consumer is not None:return [],typed_consumer([],iter(()))
+        return [],{} if eligibility_counts else []
     stream=expiry_scope is not None
     batch=2048
     opts={"_option_stream_rows":batch} if stream else {}
@@ -303,6 +309,50 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
         ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,**day_params,cap=MAX_OPTION_ROWS+1,**opts)
     try:
         rows=result.mappings().yield_per(batch) if stream else result.mappings().all()
+        if typed_consumer is not None:
+            # Explicit internal experiment; existing raw materializing and
+            # eligibility-count paths below are unchanged. The iterator
+            # records SQL validation failures, drains through the raw cap,
+            # and never exposes an archive-sized list to the consumer.
+            stream_errors=[]
+            def validated_rows():
+                previous=None
+                invalid=None
+                projected=dict(excluded)
+                try:
+                    for count,r in enumerate(rows,1):
+                        if count>MAX_OPTION_ROWS:
+                            raise ValueError("historical option candle budget exceeded")
+                        if invalid is not None:continue
+                        try:
+                            local=datetime.fromtimestamp(r["ts"],IST)
+                            identity=(r["series_id"],r["ts"])
+                            day=r["trade_day"]
+                            if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
+                                    or local.date()!=day or day not in reviewed_days):
+                                raise ValueError("unsupported exact archived option observation")
+                            previous=identity
+                            if not 555<=local.hour*60+local.minute<930:
+                                key=day.isoformat()
+                                projected[key]=projected.get(key,0)+1
+                                continue
+                            canonical_row=dict(r)
+                        except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+                            invalid=exc.with_traceback(None)
+                            continue
+                        yield canonical_row
+                    excluded.update(projected)
+                    if invalid is not None:raise invalid
+                except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+                    stream_errors.append(exc.with_traceback(None))
+                    raise
+            iterator=validated_rows()
+            payload=typed_consumer(contracts,iterator)
+            # A sink may reject an early row. The reader's later raw error
+            # and cap checks must still dominate that staging error.
+            for _ in iterator:pass
+            if stream_errors:raise stream_errors[0]
+            return contracts,payload
         if not stream and len(rows)>MAX_OPTION_ROWS:
             raise ValueError("historical option candle budget exceeded")
         previous=None
@@ -446,7 +496,7 @@ def _saved_window(body,today):
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_source=False,experimental_weekly_typed=False):
+def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_source=False,experimental_weekly_typed=False,experimental_stream_typed=False):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
@@ -459,6 +509,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_s
         raise ValueError("typed source is central saved Backtest only")
     if type(experimental_weekly_typed) is not bool or (experimental_weekly_typed and not typed_source):
         raise ValueError("weekly partition experiment requires typed central source")
+    if type(experimental_stream_typed) is not bool or (experimental_stream_typed and not typed_source):
+        raise ValueError("direct stream experiment requires typed central source")
     if pool.service!="reader":raise ValueError("market reader required")
     scope=dict(body,spot_source=None,option_archive="upstox_option")
     days=[first+timedelta(days=i) for i in range((last-first).days+1)]
@@ -482,7 +534,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_s
             # which cap/invalid-evidence diagnostic wins, but cannot
             # admit data or relax aggregate limits. Default stays 28.
             partition_days=7 if experimental_weekly_typed else 28,
-            **({"typed_source":True} if typed_source else {}))
+            **({"typed_source":True} if typed_source else {}),
+            **({"experimental_stream_typed":True} if experimental_stream_typed else {}))
         if data is None:
             # Preserve the saved route's existing unavailable receipt contract.
             reason=receipt.pop("reason")
@@ -820,7 +873,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
-                       compressed_prices=False, typed_source=False, experimental_weekly_typed=False):
+                       compressed_prices=False, typed_source=False, experimental_weekly_typed=False, experimental_stream_typed=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -828,6 +881,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     Compressed prices are an internal central-only opt-in; the ordinary
     saved strategy route stays eager until bounded source input is ready.
     Typed partition input is also an internal central-only opt-in.
+    Direct-stream source staging is a separate experimental opt-in; raw,
+    typed materialized, and eligibility-count readers retain their paths.
     Experimental weekly partitions are separate; existing typed/eager
     scheduling and diagnostics stay unchanged unless expressly selected.
     """
@@ -843,6 +898,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
         raise ValueError("typed source is central saved Backtest only")
     if type(experimental_weekly_typed) is not bool or (experimental_weekly_typed and not typed_source):
         raise ValueError("weekly partition experiment requires typed central source")
+    if type(experimental_stream_typed) is not bool or (experimental_stream_typed and not typed_source):
+        raise ValueError("direct stream experiment requires typed central source")
     if auto:
         first,last=_saved_window(scope,today)
         validated=scope
@@ -868,6 +925,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
         archive_kwargs={"private_archive":private_archive} if private_archive else {}
         if typed_source:archive_kwargs["typed_source"]=True
         if experimental_weekly_typed:archive_kwargs["experimental_weekly_typed"]=True
+        if experimental_stream_typed:archive_kwargs["experimental_stream_typed"]=True
         data,receipt=_automatic_history(pool,validated,first,last,today,**archive_kwargs)
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
