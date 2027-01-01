@@ -582,7 +582,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_s
                 source_policy="owner_private_upstox",reviewed_open_dates=sorted(d.isoformat() for d in expected_days),
                 calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
 
-def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None,full_window_request=None):
+def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None,full_window_request=None,retain_completed=None):
     """Prove selectable trading days within a requested completed archive cutoff."""
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
@@ -703,8 +703,13 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
         return report_requested
 
     kwargs={"private_archive":private_archive} if private_archive else {}
+    if retain_completed is not None and not callable(retain_completed):
+        raise ValueError("invalid completed report retention callback")
     if full_window_request is not None and full_window_request[0]==len(eligible):
         kwargs.update(capture_report=True,report_when=report_when)
+        if retain_completed is not None:
+            kwargs["retain_completed"]=lambda completed,render_trade:retain_completed(
+                coverage_for(completed["dataset"]),completed,render_trade)
     try:proof=run_saved_backtest(pool,saved,candidate,today=today,**kwargs)
     except ValueError:
         # Once the supplied token is verified, preserve the Run's original
@@ -873,7 +878,8 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
-                       compressed_prices=False, typed_source=False, experimental_weekly_typed=False, experimental_stream_typed=False):
+                       compressed_prices=False, typed_source=False, experimental_weekly_typed=False, experimental_stream_typed=False,
+                       retain_completed=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -892,6 +898,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if retain_completed is not None and (not callable(retain_completed) or not capture_report or not auto):
+        raise ValueError("completed report retention callback is internal saved Backtest only")
     if type(compressed_prices) is not bool or (compressed_prices and (not auto or private_archive is not None)):
         raise ValueError("compressed price model is central saved Backtest only")
     if type(typed_source) is not bool or (typed_source and (not auto or private_archive is not None)):
@@ -1003,8 +1011,22 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
         if capture_report and (report_when is None or report_when(receipt)):
             result["report"]=engine.backtest_job_report(D,raw,{"inst":saved["instrument"]},result)
+            completed=_saved_result(saved,receipt,result=result)
+            if retain_completed is not None:
+                # Render synchronously while the exact engine/model/cache are
+                # still pinned by RUN_LOCK. No renderer may escape this scope.
+                renderer_data=[D,raw]
+                def render_trade(trade):
+                    if not renderer_data:
+                        raise ValueError("completed report renderer expired")
+                    model,settings=renderer_data
+                    return engine.completed_backtest_charts(model,settings,{"trades":[trade]})
+                try:
+                    return retain_completed(completed,render_trade)
+                finally:
+                    renderer_data.clear()
             charts=engine.completed_backtest_charts(D,raw,result)
-            return dict(_saved_result(saved,receipt,result=result),_completed_charts=charts)
+            return dict(completed,_completed_charts=charts)
         return _saved_result(saved,receipt,result=result)
     finally:
         engine.BASE_TF=previous
