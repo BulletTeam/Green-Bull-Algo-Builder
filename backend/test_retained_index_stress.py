@@ -119,6 +119,57 @@ class RetainedIndexStress(TestCase):
             self.assertEqual(read.call_count,1)
 
 
+    def test_opposing_critical_excursion_survives_rounded_window_tie(self):
+        from gb_backend.reliability.retained_index_alerts import notices
+        from gb_backend.reliability.stress import replay
+
+        # In both directions, the last minute is just under the exact
+        # critical threshold, while the five-minute window exceeds it.
+        # Both round to the same displayed 1.5000%, so ranking by rounded
+        # magnitude alone would lose the critical secondary notice.
+        for opening, high, low, direction, primary, display in (
+                ("100.00002","101.50001","95","up","down","1.5000"),
+                ("99.99998","105","98.49999","down","up","-1.5000")):
+            with self.subTest(direction=direction):
+                report=receipt("N50")
+                report["chart_minutes"][-1].update(open=opening,high=high,low=low,close="100")
+                with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                           side_effect=[report,receipt("BN",gap=True)]):
+                    bundle=collect_retained_index_stress(object(),now=NOW)
+                reading=bundle["benchmarks"][0]
+                self.assertEqual((reading["state"],reading["direction"]),("critical",primary))
+                self.assertEqual([(w[direction+"_state"],w[direction+"_pct"]) for w in reading["windows"]],
+                                 [("warning",display),("critical",display)])
+                alerts=notices(bundle,NOW)
+                self.assertEqual(len(alerts),2)
+                secondary=[a for a in alerts if ":observed_excursion:" in a["e"]]
+                self.assertEqual(len(secondary),1)
+                self.assertTrue(secondary[0]["e"].endswith(":"+direction+":critical"))
+                self.assertEqual(secondary[0]["s"],"critical")
+                self.assertIn(display+"% / 5 minute(s), threshold 1.50%",secondary[0]["m"])
+                self.assertTrue(all("alert only" in a["m"] for a in alerts))
+                historical=replay(report["chart_minutes"])
+                self.assertEqual([(e["direction"],e["state"],e["minutes"]) for e in historical["diagnostic_events"]],
+                                 [(direction,"critical",5)])
+                self.assertFalse(historical["execution_eligible"] or historical["live"])
+
+    def test_primary_critical_not_duplicated_as_warning_on_rounded_tie(self):
+        from gb_backend.reliability.retained_index_alerts import notices
+        from gb_backend.reliability.stress import replay
+        report=receipt("N50")
+        report["chart_minutes"][-1].update(open="100.00002",high="101.50001",low="100",close="100")
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[report,receipt("BN",gap=True)]):
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        reading=bundle["benchmarks"][0]
+        self.assertEqual((reading["direction"],reading["state"],reading["minutes"]),("up","critical",5))
+        alerts=notices(bundle,NOW)
+        self.assertEqual(len(alerts),1)
+        self.assertIn(":primary:",alerts[0]["e"])
+        self.assertEqual(alerts[0]["s"],"critical")
+        self.assertEqual(replay(report["chart_minutes"])["diagnostic_events"],[])
+
+
     def test_alert_waiting_for_workspace_does_not_publish_previous_bucket(self):
         from contextlib import contextmanager
         from types import SimpleNamespace

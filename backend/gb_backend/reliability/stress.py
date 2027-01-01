@@ -360,7 +360,11 @@ def additional_alerts(evidence):
                       return_pct=window[direction+"_pct"],last_ms=window["last_ms"],
                       minutes=window["minutes"])
             previous=best.get(direction)
-            if previous is None or abs(Decimal(item["return_pct"]))>abs(Decimal(previous["return_pct"])):
+            # Display percentages are rounded to four places; two windows
+            # can straddle a threshold yet display the same move. Preserve
+            # the evaluator's unrounded severity before comparing magnitudes.
+            rank=lambda a:(a["state"]=="critical",abs(Decimal(a["return_pct"])))
+            if previous is None or rank(item)>rank(previous):
                 best[direction]=item
     primary=evidence.get("direction")
     alerts=[v for k,v in best.items() if k!=primary or v["state"]!=evidence.get("state")]
