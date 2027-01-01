@@ -1,4 +1,4 @@
-"""Actual in-memory multi-session replay parity and unresolved EOD defect."""
+"""Actual in-memory multi-session replay parity and safe EOD interruption."""
 from copy import deepcopy
 from unittest.mock import patch
 from pathlib import Path
@@ -34,8 +34,16 @@ class MultisessionPaperReplayParity(unittest.TestCase):
         gb._historical_input(data,"fixture","2026-12-07","2026-12-09","observed")
         self.identity=replay_fixture_identity(gb,data,self.settings)
 
-    def run_fixture(self,expected=None):
-        with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
+    def run_fixture(self,expected=None,terminal=None):
+        real_replay=gb.paper_replay
+        def observe(sess):
+            real_replay(sess)
+            if terminal is not None:
+                terminal.update(deepcopy({k:sess.get(k) for k in
+                    ("status","stop_disposition","days_done","now","closed","today","open","events","mtm","day_pnl")}))
+                terminal["checkpoint"]=deepcopy(sess["_checkpoint_store"].previous)
+        with patch.object(gb,"paper_replay",side_effect=observe), \
+             patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
              patch.object(gb,"paper_save",side_effect=AssertionError("no local storage")), \
              patch.object(gb,"start_replay_supervisor",side_effect=AssertionError("no supervisor")), \
              patch.object(gb,"paper_live",side_effect=AssertionError("no live path")), \
@@ -62,16 +70,16 @@ class MultisessionPaperReplayParity(unittest.TestCase):
             self.assertFalse(case["mismatches"])
         self.assertEqual(self.run_fixture(),report)
 
-    def test_current_eod_discard_is_reported_not_mistaken_for_historical_no_trade(self):
-        # Use the existing single-leg missing-deadline fixture, which
-        # explicitly retains a Paper mark after the scheduled exit. The
-        # basket evaluator may decline entry entirely on missing coverage.
+    def test_missing_exit_retains_closed_and_unresolved_day_without_advancing(self):
         self.data=fixture_module.fixture()
         self.data._strict_paper=True
         raw=fixture_module.settings()
-        raw["general"].update(sqoff="09:24",win_to="09:23",max_trades=1,
+        raw["general"].update(chart="spot",sqoff="09:24",win_to="09:23",max_trades=2,
                               **{"from":"2026-12-07","to":"2026-12-09"})
         raw["cases"][0].update(entry_end="09:23",time_stop=2)
+        earlier=deepcopy(raw["cases"][0])
+        earlier.update(entry_time="09:17",time_stop=1)
+        raw["cases"].insert(0,earlier)
         with patch.object(gb,"BASE_TF",1):self.settings=gb.norm_settings(raw)
         gb._historical_input(self.data,"fixture","2026-12-07","2026-12-09","observed")
         first=gb.day_int("2026-12-07")
@@ -79,15 +87,77 @@ class MultisessionPaperReplayParity(unittest.TestCase):
             if key[1]=="CE":
                 keep=(ct[0]//1440!=first)|(ct[0]%1440<562)
                 self.data.opt[key]=tuple(a[keep] for a in ct)
-        direct=gb.paper_eval(self.data,self.settings,first*1440+563)
-        self.assertTrue(any(t["open"] for t in direct),direct)
+        direct=gb.clean(gb.paper_eval(self.data,self.settings,first*1440+565))
+        self.assertEqual([t["open"] for t in direct],[False,True],direct)
         self.assertEqual(self.run_fixture()["reason"],"fixture_identity_mismatch")
-        report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings))
+        terminal={}
+        report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings),terminal)
         self.assertEqual(report["state"],"mismatch",report)
-        self.assertTrue(report["discarded_transitions"],report)
-        self.assertTrue(any(t["retained_open"] and t["trade_date"]=="2026-12-07" for t in report["discarded_transitions"]))
-        self.assertTrue(any("eod_unresolved_trade_discarded" in g["mismatches"] for g in report["cases"]))
-        self.assertGreater(report["finalized_days"],1)
+        self.assertEqual(report["discarded_transitions"],[],report)
+        self.assertEqual(report["finalized_days"],0)
+        self.assertEqual(terminal["status"],"interrupted")
+        self.assertEqual(terminal["stop_disposition"],"unresolved_model_position")
+        self.assertEqual(terminal["closed"],[])
+        self.assertEqual(terminal["today"],direct)
+        self.assertEqual(terminal["open"],direct[1])
+        self.assertEqual(terminal["now"],first*1440+565)
+        self.assertEqual(terminal["checkpoint"]["status"],"interrupted")
+        for k in ("now","days_done","closed","today","open","mtm"):
+            self.assertEqual(terminal[k],terminal["checkpoint"][k],k)
+        self.assertTrue(all(event["day"]=="2026-12-07" for event in terminal["events"]))
+        self.assertTrue(any("terminal_open_position" in g["mismatches"] for g in report["cases"]))
+
+    def test_strict_squareoff_candle_completes_before_finalizing(self):
+        self.data._strict_paper=True
+        for case in self.settings["cases"]:
+            if case["on"]:case["time_stop"]=0
+        first=gb.day_int("2026-12-07")
+        end=first*1440+564
+        at_end=gb.paper_eval(self.data,self.settings,end)
+        after_end=gb.paper_eval(self.data,self.settings,end+1)
+        self.assertEqual([t["open"] for t in at_end],[True,True])
+        self.assertEqual([(t["open"],t["reason"],t["out"]) for t in after_end],
+                         [(False,"Square-off","09:24"),(False,"Square-off","09:24")])
+        terminal={}
+        report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings),terminal)
+        self.assertEqual(report["state"],"matched",report)
+        self.assertEqual(report["finalized_days"],3)
+        self.assertEqual(report["discarded_transitions"],[])
+        self.assertEqual(terminal["now"],(first+2)*1440+565)
+        self.assertEqual(terminal["today"],[])
+        # Compound sizing admits only five trades in this fixture.
+        self.assertEqual(len(terminal["closed"]),5)
+        self.assertEqual([d["replay_lots"] for d in report["cases"][0]["daily"]],[[2],[1],[3]])
+
+    def test_missing_squareoff_leg_retains_last_complete_observed_baskets(self):
+        self.data._strict_paper=True
+        for case in self.settings["cases"]:
+            if case["on"]:case["time_stop"]=0
+        first=gb.day_int("2026-12-07")
+        end=first*1440+564
+        for key,ct in list(self.data.opt.items()):
+            if key[1]=="PE":
+                keep=ct[0]!=end
+                self.data.opt[key]=tuple(a[keep] for a in ct)
+        retained=gb.clean(gb.paper_eval(self.data,self.settings,end))
+        self.assertEqual([t["open"] for t in retained],[True,True])
+        # Actual evaluator omits the incomplete basket on the completed
+        # square-off sample. An absent receipt cannot prove an exit.
+        self.assertEqual(gb.paper_eval(self.data,self.settings,end+1),[])
+        terminal={}
+        report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings),terminal)
+        self.assertEqual(report["state"],"mismatch",report)
+        self.assertEqual(report["discarded_transitions"],[],report)
+        self.assertEqual(report["finalized_days"],0)
+        self.assertEqual(terminal["status"],"interrupted")
+        self.assertEqual(terminal["stop_disposition"],"unresolved_model_position")
+        self.assertEqual(terminal["closed"],[])
+        self.assertEqual(terminal["today"],retained)
+        self.assertEqual(terminal["open"],retained[0])
+        self.assertEqual(terminal["now"],end)
+        self.assertEqual(terminal["checkpoint"]["today"],retained)
+        self.assertEqual(terminal["checkpoint"]["status"],"interrupted")
+        self.assertTrue(all(event["day"]=="2026-12-07" for event in terminal["events"]))
 
     def test_changed_saved_settings_or_clock_cannot_substitute(self):
         old=self.settings["general"]["capital"]
