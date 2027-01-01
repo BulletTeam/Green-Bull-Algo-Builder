@@ -33,18 +33,27 @@ def parse_run_id(value):
 
 
 def _record(c,owner,run_id):
-    return _q(c,"""SELECT strategy_id,revision_hash,request_hash,input_snapshot,report
+    return _q(c,"""SELECT strategy_id,revision_hash,request_hash,input_snapshot,report,storage_format,attempt_id
         FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r""",
         u=owner,r=run_id).mappings().first()
 
 
-def _response(row,run_id):
+def _response(row,run_id,*,c=None,owner=None):
+    fmt=row["storage_format"]
+    if fmt=="paged_v1":
+        from .pg_backtest_paged import read_paged_report
+        if c is None or owner is None:raise Denied("backtest_persistence_unavailable")
+        report=read_paged_report(c,owner,run_id,row=row)
+    elif fmt=="legacy_v1":
+        report=row["report"]
+    else:
+        raise Denied("backtest_persistence_unavailable")
     snapshot=row["input_snapshot"]
     raw=canonical(snapshot)
     # Old records remain readable even if exact original JSON number spelling
     # is unavailable. Never imply a matching immutable revision in that case.
     witness=raw if hashlib.sha256(raw.encode("utf-8")).hexdigest()==row["revision_hash"] else None
-    return dict(row["report"],run_id=str(run_id),input_snapshot=snapshot,input_snapshot_canonical_json=witness)
+    return dict(report,run_id=str(run_id),input_snapshot=snapshot,input_snapshot_canonical_json=witness)
 
 
 def previous(c,owner,run_id,digest,strategy_id,revision):
@@ -52,7 +61,7 @@ def previous(c,owner,run_id,digest,strategy_id,revision):
     if row is None:return None
     if row["request_hash"]!=digest or str(row["strategy_id"])!=str(strategy_id) or row["revision_hash"]!=revision:
         raise Denied("backtest_run_conflict")
-    return _response(row,run_id)
+    return _response(row,run_id,c=c,owner=owner)
 
 
 def retain(c,owner,run_id,digest,saved,result,charts):
@@ -100,16 +109,20 @@ def read_owned(c,owner,run_id):
     rid=parse_run_id(run_id)
     row=_record(c,owner,rid)
     if row is None:raise Denied("not_found")
-    return _response(row,rid)
+    return _response(row,rid,c=c,owner=owner)
 
 
 def read_chart(c,owner,run_id,trade_index,leg_index):
     rid=parse_run_id(run_id)
     if type(trade_index) is not int or type(leg_index) is not int or min(trade_index,leg_index)<0:
         raise Denied("invalid_backtest_chart")
-    row=_q(c,"""SELECT charts FROM gb_private.completed_backtest_reports
+    row=_q(c,"""SELECT charts,storage_format FROM gb_private.completed_backtest_reports
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=rid).mappings().first()
     if row is None:raise Denied("not_found")
+    if row["storage_format"]=="paged_v1":
+        from .pg_backtest_paged import read_paged_chart
+        return read_paged_chart(c,owner,rid,trade_index,leg_index)
+    if row["storage_format"]!="legacy_v1":raise Denied("backtest_persistence_unavailable")
     chart=read_archived_chart(bytes(row["charts"]),f"{trade_index}:{leg_index}",max_bytes=MAX_CHARTS)
     if chart is None:raise Denied("not_found")
     return chart

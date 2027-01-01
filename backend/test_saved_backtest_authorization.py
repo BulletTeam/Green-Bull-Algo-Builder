@@ -45,7 +45,8 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         from gb_backend.strategy import pg_backtest_reports
         import hashlib
         raw=dict(general={"slip":1.0},ind={},cases=[])
-        row=dict(report={"result":{"stats":{"all":{"net":130}}}},input_snapshot=raw,revision_hash="0"*64)
+        row=dict(report={"result":{"stats":{"all":{"net":130}}}},input_snapshot=raw,
+                 revision_hash="0"*64,storage_format="legacy_v1",attempt_id=None)
         reopened=pg_backtest_reports._response(row,self.sid)
         self.assertEqual(reopened["input_snapshot"],raw)
         self.assertIsNone(reopened["input_snapshot_canonical_json"])

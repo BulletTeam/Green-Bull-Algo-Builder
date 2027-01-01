@@ -81,10 +81,12 @@ class ChartArchiveTests(unittest.TestCase):
         run,owner=uuid4(),uuid4()
         c=Mock()
         response=SimpleNamespace(mappings=lambda:SimpleNamespace(
-            first=lambda:{"charts":archive({"0:1":{"spot":[]}})}))
+            first=lambda:{"charts":archive({"0:1":{"spot":[]}}),
+                          "storage_format":"legacy_v1"}))
         with patch.object(reports,"_q",return_value=response) as q:
             self.assertEqual(reports.read_chart(c,owner,str(run),0,1),{"spot":[]})
             sql=q.call_args.args[1]
+            self.assertIn("SELECT charts,storage_format",sql)
             self.assertIn("owner_id=:u AND run_id=:r",sql)
             self.assertEqual(q.call_args.kwargs,dict(u=owner,r=run))
             with self.assertRaises(Denied):
