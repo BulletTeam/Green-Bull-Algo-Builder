@@ -75,7 +75,8 @@ app.set(f'{{{uri}}}label', 'Green Bull')
 app.set(f'{{{uri}}}icon', '@drawable/gb_launcher')
 app.set(f'{{{uri}}}roundIcon', '@drawable/gb_launcher')
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
-ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false'})
+ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false',
+                                  f'{{{uri}}}enableOnBackInvokedCallback': 'true'})
 ET.SubElement(app, 'service', {f'{{{uri}}}name': '.NotificationService', f'{{{uri}}}exported': 'false',
                                f'{{{uri}}}permission': 'android.permission.BIND_JOB_SERVICE'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
