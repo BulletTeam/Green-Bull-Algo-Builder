@@ -60,7 +60,7 @@ def upgrade():
                          WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
         ) <> """+str(len(TABLES))+""" THEN
           RAISE EXCEPTION 'Unsupported Backtest source relation topology';
-        END IF; END; $""")
+        END IF; END; $$""")
     op.execute("""CREATE TABLE gb_market.backtest_source_generations (
       domain text NOT NULL CHECK(domain IN ('epoch','receipt_repair','spot','option_series','option_observation','calendar')),
       scope text NOT NULL CHECK(length(scope) BETWEEN 1 AND 64),
@@ -77,7 +77,7 @@ def upgrade():
     # transaction lock. Enforce it even for a direct SQL/COPY/correction path.
     op.execute("""CREATE FUNCTION gb_market.backtest_source_write_lock() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-        BEGIN PERFORM pg_catalog.pg_advisory_xact_lock("""+str(LOCK)+"""); RETURN NULL; END; $""")
+        BEGIN PERFORM pg_catalog.pg_advisory_xact_lock("""+str(LOCK)+"""); RETURN NULL; END; $$""")
     op.execute("""REVOKE ALL ON FUNCTION gb_market.backtest_source_write_lock() FROM PUBLIC""")
     # TRUNCATE takes ACCESS EXCLUSIVE before a statement trigger could wait
     # for the advisory lock, inverting final reader lock order. Destructive
@@ -85,7 +85,7 @@ def upgrade():
     op.execute("""CREATE FUNCTION gb_market.backtest_source_no_truncate() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog AS $$
         BEGIN RAISE EXCEPTION 'Backtest authoritative source cannot be truncated; restore a verified database instead';
-        END; $""")
+        END; $$""")
     op.execute("REVOKE ALL ON FUNCTION gb_market.backtest_source_no_truncate() FROM PUBLIC")
     for table in TABLES:
         _trigger(table,"lock","BEFORE INSERT OR UPDATE OR DELETE","","backtest_source_write_lock")
@@ -112,7 +112,7 @@ def upgrade():
         op.execute("CREATE FUNCTION gb_market."+function+"""() RETURNS trigger
             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
             BEGIN """+"".join(statements)+""" ELSE RAISE EXCEPTION 'Unsupported source mutation'; END IF;
-            RETURN NULL; END; $""")
+            RETURN NULL; END; $$""")
         op.execute("REVOKE ALL ON FUNCTION gb_market."+function+"() FROM PUBLIC")
         for suffix,operation,ref in (("ins","AFTER INSERT"," REFERENCING NEW TABLE AS bt_new"),
                                      ("upd","AFTER UPDATE"," REFERENCING OLD TABLE AS bt_old NEW TABLE AS bt_new"),
@@ -135,7 +135,7 @@ def upgrade():
                   ON CONFLICT(domain,scope,day) DO UPDATE SET generation=pg_catalog.gen_random_uuid();
               END IF;
               RETURN NULL;
-            END; $""")
+            END; $$""")
         op.execute("REVOKE ALL ON FUNCTION gb_market."+function+"() FROM PUBLIC")
         for table in RECEIPTS:
             _trigger(table,suffix,"AFTER "+("UPDATE" if suffix=="upd" else "DELETE"),ref,function)
