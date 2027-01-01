@@ -7,6 +7,36 @@ CANCEL=("unknown","acknowledged","filled_confirmed","cancelled_confirmed","rejec
 TERMINAL_CANCEL=("filled_confirmed","cancelled_confirmed","rejected_confirmed")
 
 
+OBSERVATION_CLASSES=("unobserved","pending_observed","terminal_observed")
+CANCEL_CLASSES=("no_receipt","pending_receipt","terminal_receipt")
+
+
+def _review_partition(dispatch,versions,pending,cancels):
+    """Classify each retained binding once; review reasons may overlap.
+
+    Absence of these three retained binding reasons is not account clearance,
+    nor recovery or retry permission. Position/leg evidence stays separate.
+    """
+    cells={d:{o:dict.fromkeys(CANCEL_CLASSES,0) for o in OBSERVATION_CLASSES} for d in DISPATCH}
+    reasons=dict(unknown_dispatch=0,unobserved=0,pending_observed=0,pending_cancel=0)
+    distinct=overlap=0
+    for bid,d in dispatch.items():
+        o=("unobserved" if versions[bid] is None else
+           "pending_observed" if bid in pending else "terminal_observed")
+        c=("no_receipt" if bid not in cancels else
+           "terminal_receipt" if cancels[bid]["state"] in TERMINAL_CANCEL else "pending_receipt")
+        cells[d][o][c]+=1
+        flags=(d=="unknown",o=="unobserved",o=="pending_observed",c=="pending_receipt")
+        for key,flag in zip(reasons,flags):reasons[key]+=int(flag)
+        distinct+=int(any(flags));overlap+=int(sum(flags)>1)
+    return dict(scope="retained_binding_review_reasons_not_recovery_authority",
+                classified_bindings=len(dispatch),distinct_review_bindings=distinct,
+                multiple_reason_bindings=overlap,no_listed_reason_bindings=len(dispatch)-distinct,
+                reason_counts=reasons,cells=cells,account_position_verified=False,
+                fresh_broker_verification=False,recovery_authority=False,retry_authority=False,
+                execution_eligible=False,live_orders_enabled=False)
+
+
 def retained_marker_source(evidence, run_id):
     if (not isinstance(evidence,dict) or evidence.get("run_id")!=str(run_id)
             or evidence.get("execution_mode")!="live" or evidence.get("source")!="live_run_broker_evidence"
@@ -24,7 +54,8 @@ def _binding(value):
 def _unavailable():
     return dict(state="unavailable",scope="retained_selected_run_only",recorded_attempts=None,
                 account_position_verified=False,fresh_broker_verification=False,
-                recovery_authority=False,retry_authority=False,execution_eligible=False,live_orders_enabled=False)
+                recovery_authority=False,retry_authority=False,execution_eligible=False,live_orders_enabled=False,
+                binding_review_partition=None)
 
 
 def run_uncertainty(evidence,run_id):
@@ -91,6 +122,7 @@ def run_uncertainty(evidence,run_id):
                     transport_unknown_with_terminal_observation=unknown_terminal,
                     cancel_counts=cancel_counts,pending_cancel_receipts=cancel_pending,
                     observed_open_legs=open_legs,complete_run_attempt_partition=True,
+                    binding_review_partition=_review_partition(dispatch,versions,leg_pending,cancels),
                     method="Retained selected-run evidence only. Open legs and unknown dispatch remain separate from independently terminal orders; no account reconciliation or recovery permit.")
     except (KeyError,TypeError,ValueError,AttributeError):
         return out
