@@ -102,7 +102,8 @@ const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷'
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriteria=null,scanBusy=false;
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
-let scanTimelineOpen=null,scanCatalogOpen=null;
+let scanTimelineOpen=null;
+let scanCatalogOpen=null;
 function scanTimelineReset(){if(scanTimelineOpen||scanCatalogOpen){scanTimelineOpen=null;scanCatalogOpen=null;if($('labDetail').open)$('labDetail').close();}}
 const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null,scanHistoryCursor=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
