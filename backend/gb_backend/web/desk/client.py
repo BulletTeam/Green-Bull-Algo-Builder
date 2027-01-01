@@ -294,27 +294,28 @@ function retainedBacktestCompareSummary(r){
   drawdown:finite(a?.dd),drawdownBasis:a?.drawdown_basis==='trade_list_cumulative_pnl'?'Trade-list cumulative P/L':null
  });
 }
-function renderRetainedBacktestComparison(host,pinned,current){
- if(!pinned||!current||pinned.run===current.run||pinned.strategy!==current.strategy||
-    pinned.revision!==current.revision||pinned.instrument!==current.instrument)return false;
+function renderRetainedBacktestComparison(host,pinned,current,crossRevision=false){
+ if(!pinned||!current||pinned.run===current.run)return false;
+ const sameRevision=pinned.strategy===current.strategy&&pinned.revision===current.revision&&pinned.instrument===current.instrument;
+ if(crossRevision?sameRevision:!sameRevision)return false;
  const scopeFields=['archiveSource','archiveWindow','observedWindow','observedSessions','sourceHash','modelArchiveHash','modelSettingsHash','drawdownBasis'];
- const different=scopeFields.some(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]!==current[k]);
+ const different=pinned.instrument!==current.instrument||scopeFields.some(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]!==current[k]);
  const matching=scopeFields.every(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]===current[k]);
- host.append(node('h5','Recorded completed reports comparison'),
+ host.append(node('h5',crossRevision?'Recorded cross-revision comparison':'Recorded completed reports comparison'),
   node('p',different?'Recorded scope differs across the retained fields.':matching?'Recorded scope matches across the retained fields.':'Recorded scope unknown: one or more required fields were not retained.'),
-  node('p','Side-by-side retained observations for this saved revision only. No normalization, combined portfolio P/L, ranking or live recommendation.'));
+  node('p',crossRevision?'Different saved revisions, side-by-side retained observations only. No normalization, combined portfolio P/L, ranking or live recommendation.':'Side-by-side retained observations for this saved revision only. No normalization, combined portfolio P/L, ranking or live recommendation.'));
  const shown=v=>v===null?'Unavailable':String(v);
- const fields=[['Run ID','run'],['Saved revision hash','revision'],['Instrument','instrument'],
+ const fields=[['Run ID','run'],...(crossRevision?[['Strategy name','strategyName'],['Strategy ID','strategy']]:[]),['Saved revision hash','revision'],['Instrument','instrument'],
   ['Archive source','archiveSource'],['Archive requested window','archiveWindow'],['Modeled observation window','observedWindow'],
   ['Observed modeled sessions','observedSessions'],['Source dataset receipt hash','sourceHash'],
   ['Model archive hash','modelArchiveHash'],['Model settings hash','modelSettingsHash'],
   ['Trades','trades'],['Winning / losing / flat trades','outcomes'],['Gross ₹','gross'],['Costs ₹','costs'],
   ['Net ₹','net'],['Recorded drawdown ₹','drawdown'],['Recorded drawdown basis','drawdownBasis']];
- savedBacktestTable(host,'Retained completed reports comparison',['Field','Pinned report','Current report'],
+ savedBacktestTable(host,crossRevision?'Retained cross-revision completed reports comparison':'Retained completed reports comparison',['Field','Pinned report','Current report'],
   fields.map(([label,k])=>[label,shown(pinned[k]),shown(current[k])]));
  return true;
 }
-function savedBacktestPanel(s,row){
+function savedBacktestPanel(s,row,crossSession=null){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
  const cutoffLabel=node('label','Archive cutoff (optional)'),cutoff=node('input','');
@@ -394,6 +395,32 @@ function savedBacktestPanel(s,row){
   return pinned;
  };
  clearPin.onclick=()=>{if(attached()&&panel.open)resetPin();};
+ // Cross-revision pinning is provided only by the authenticated Quant
+ // Results host. Standalone Desk retains its original panel-local pin.
+ let visibleCrossComparison=null,crossSummary=null;
+ const crossStatus=crossSession?node('p','No cross-revision report pinned.'):null;
+ const clearCross=crossSession?node('button','Clear cross-revision Backtest pin'):null;
+ if(crossStatus)crossStatus.setAttribute('role','status');
+ if(clearCross){clearCross.type='button';clearCross.disabled=true;}
+ const refreshCrossComparison=()=>{
+  if(!crossSession)return;
+  if(visibleCrossComparison)visibleCrossComparison.replaceChildren();
+  const prior=crossSession.read(panel);
+  if(!prior){
+   crossStatus.textContent='No cross-revision report pinned.';clearCross.disabled=true;return;
+  }
+  crossStatus.textContent='Cross-revision pin: '+(prior.strategyName??'Unavailable')+' · run '+prior.run;
+  clearCross.disabled=false;
+  if(!visibleCrossComparison||!crossSummary)return;
+  const current=crossSession.describe(panel,crossSummary);
+  if(!current)return;
+  if(prior.strategy===current.strategy&&prior.revision===current.revision&&prior.instrument===current.instrument){
+   visibleCrossComparison.append(node('p','Cross-revision baseline pinned. Choose another saved revision, then open a completed report.'));return;
+  }
+  renderRetainedBacktestComparison(visibleCrossComparison,prior,current,true);
+ };
+ if(clearCross)clearCross.onclick=()=>{crossSession.clear(panel);refreshCrossComparison();};
+
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
@@ -417,7 +444,7 @@ function savedBacktestPanel(s,row){
  };
 
  const clearResult=()=>{
-  checkPin();reportSeq++;visibleComparison=null;output.replaceChildren();
+  checkPin();reportSeq++;visibleComparison=null;visibleCrossComparison=null;crossSummary=null;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
@@ -463,6 +490,20 @@ function savedBacktestPanel(s,row){
     output.append(pinButton);
    }else output.append(node('p','Completed report identity unavailable for comparison.'));
    output.append(compareHost);refreshComparison();
+   if(crossSession){
+    crossSummary=compare;visibleCrossComparison=node('div','');
+    if(compare&&crossSession.describe(panel,compare)){
+     const crossButton=node('button','Pin for cross-revision comparison');crossButton.type='button';
+     crossButton.onclick=()=>{
+      refreshCrossComparison();
+      if(!selectedNow()||!output.contains(crossButton))return;
+      if(crossSession.pin(panel,compare))refreshCrossComparison();
+     };
+     output.append(crossButton);
+    }
+    output.append(visibleCrossComparison);
+    crossSession.attach(panel,refreshCrossComparison);refreshCrossComparison();
+   }
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
@@ -561,6 +602,7 @@ function savedBacktestPanel(s,row){
  const history=node('div',''),showHistory=node('button','Saved completed backtest reports');
  showHistory.type='button';history.append(showHistory);
  const historyList=node('div','');history.append(historyList,pinStatus,clearPin);
+ if(crossSession)history.append(crossStatus,clearCross);
  showHistory.onclick=async()=>{
   checkPin();const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
   try{
@@ -631,7 +673,7 @@ function savedBacktestPanel(s,row){
   else{++token;coveragePending=null;availability=null;clearDatePreview();days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open){checkPin();if(!busy)check();}else{resetPin();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
+ panel.ontoggle=()=>{if(panel.open){checkPin();if(crossSession){crossSession.attach(panel,refreshCrossComparison);refreshCrossComparison();}if(!busy)check();}else{resetPin();if(crossSession)refreshCrossComparison();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry,datePreview);panel.append(form,output,history);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;

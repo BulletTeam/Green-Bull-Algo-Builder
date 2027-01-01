@@ -764,17 +764,58 @@ quickBacktest.onclick=()=>{
  panel.scrollIntoView({block:'start',behavior:'instant'});
 };
 let resultRevision=0,bootTask=null,resultRow=null;
+// Same-owner, session-local primitive evidence only. Never persist a pin or
+// use it to read another report; the user still opens each retained result.
+let quantCrossBaseline=null,quantCrossView=null;
+const quantCrossScope=()=>builderScope&&user?.uid===builderScope&&managedViewer?.uid===builderScope&&gbChatPage==='res'?
+ {uid:builderScope,epoch,scope:scopeRevision,role:managedViewer.role}:null;
+const quantCrossScopeEqual=(a,b)=>!!a&&!!b&&a.uid===b.uid&&a.epoch===b.epoch&&a.scope===b.scope&&a.role===b.role;
+function resetQuantCrossComparison(){
+ quantCrossBaseline=null;
+ const view=quantCrossView;quantCrossView=null;
+ if(view)try{view();}catch(_){/* Detached presentation; primitive pin is already cleared. */}
+}
+function quantCrossComparisonSession(row){
+ const stamp=quantCrossScope(),identity={strategy:row.strategy_id,revision:row.snapshot_hash,instrument:row.instrument};
+ const available=x=>items.get(x.strategy)?.snapshot_hash===x.revision&&items.get(x.strategy)?.instrument===x.instrument;
+ const prune=()=>{
+  if(quantCrossBaseline&&(!quantCrossScopeEqual(quantCrossBaseline.stamp,quantCrossScope())||!available(quantCrossBaseline.summary)))
+   quantCrossBaseline=null;
+ };
+ const valid=panel=>quantCrossScopeEqual(stamp,quantCrossScope())&&panel?.isConnected&&panel.open&&resultsReport.contains(panel)&&
+  resultRow?.strategy_id===identity.strategy&&resultRow?.snapshot_hash===identity.revision&&resultRow?.instrument===identity.instrument&&available(identity);
+ const describe=(panel,summary)=>{
+  prune();
+  if(!valid(panel)||!summary||summary.strategy!==identity.strategy||summary.revision!==identity.revision||summary.instrument!==identity.instrument)return null;
+  const value={};
+  for(const key of ['run','strategy','revision','instrument','archiveSource','archiveWindow','observedWindow','observedSessions',
+    'sourceHash','modelArchiveHash','modelSettingsHash','trades','outcomes','gross','costs','net','drawdown','drawdownBasis']){
+   const v=summary[key];
+   if(v!==null&&typeof v!=='string'&&!(typeof v==='number'&&Number.isFinite(v)))return null;
+   value[key]=v;
+  }
+  return Object.freeze({...value,strategyName:typeof row.name==='string'?row.name:null});
+ };
+ return Object.freeze({
+  attach(panel,view){prune();if(valid(panel)&&typeof view==='function')quantCrossView=view;},
+  read(panel){prune();return valid(panel)?quantCrossBaseline?.summary||null:null;},
+  describe,
+  pin(panel,summary){const value=describe(panel,summary);if(!value)return false;quantCrossBaseline={stamp,summary:value};return true;},
+  clear(panel){prune();if(!valid(panel))return false;quantCrossBaseline=null;return true;}
+ });
+}
 function resetQuantBacktest(){
+ resetQuantCrossComparison();
  if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
  ++resultRevision;resultsChoice.replaceChildren(new Option('Choose a saved revision',''));
  resultsChoice.disabled=true;resultsReport.replaceChildren();resultsStatus.textContent='';resultRow=null;
 }
 function quantBacktestChoice(){
  if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
- const row=items.get(resultsChoice.value);resultsReport.replaceChildren();resultRow=row||null;
+ const row=items.get(resultsChoice.value);quantCrossView=null;resultsReport.replaceChildren();resultRow=row||null;
  if(!row||!builderScope){resultsStatus.textContent='Choose a saved Strategy Library revision.';return;}
  resultsStatus.textContent=row.name+' · '+row.instrument+' · '+row.snapshot_hash;
- const receipt= savedBacktestPanel(row,resultsReport);receipt.open=true;resultsReport.append(receipt);
+ const receipt= savedBacktestPanel(row,resultsReport,quantCrossComparisonSession(row));receipt.open=true;resultsReport.append(receipt);
 }
 resultsChoice.onchange=quantBacktestChoice;
 async function readyEditor(){
@@ -805,7 +846,7 @@ async function showResults(pinned=null){
    else resultsStatus.textContent=previous.name+' · '+previous.instrument+' · '+previous.snapshot_hash;
   }else{
    if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
-   resultsReport.replaceChildren();resultRow=null;
+   quantCrossView=null;resultsReport.replaceChildren();resultRow=null;
    resultsStatus.textContent=pinned?'Saved revision changed. Refresh Strategy Library.':'Choose a saved Strategy Library revision.';
   }
  }catch(e){if(next===resultRevision&&gen===epoch){resetQuantBacktest();resultsStatus.textContent=e.message;}}
@@ -821,6 +862,7 @@ async function openSavedInBuilder(row){
  }catch(e){toastMsg(e.message);}
 }
 const followPage=page=>{
+ if(gbChatPage==='res'&&page!=='res')resetQuantCrossComparison();
  if(gbChatPage!==page)gbCloseBuilderChat();
  gbChatPage=page;
 };
@@ -832,13 +874,14 @@ return {
   const valid=typeof snapshot?.uid==='string'&&snapshot.uid&&typeof snapshot.username==='string'&&
    ['owner','trader','researcher','team_lead'].includes(snapshot.role);
   const uid=valid?snapshot.uid:null;
+  if(uid!==builderScope||(valid?snapshot.role:null)!==(managedViewer?.role??null))resetQuantCrossComparison();
   managedViewer=valid?{uid,username:snapshot.username,role:snapshot.role}:null;
   if(uid===builderScope)return;
   if(!uid||builderScope&&builderScope!==uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+  resetQuantCrossComparison();managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
  },
  show(page){
   followPage(page);
