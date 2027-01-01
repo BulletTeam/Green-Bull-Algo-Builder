@@ -137,7 +137,7 @@ def exercise_core_100_upgrade(engine):
     """Rollback-only test at the actual predecessor with a populated Library."""
     from alembic.migration import MigrationContext
     from gb_backend.strategy.pg_strategy_library import save, export_owned
-    from gb_backend.strategy.pg_backtest_reports import list_owned
+    from gb_backend.strategy.pg_backtest_reports import list_owned,read_owned,read_chart
     from pg_migrate import config_for,migrate
     from alembic import command
     from gb_backend.database.chart_drawing_history import list_owned as drawing_refs,inspect as inspect_drawing,retain as retain_drawing
@@ -167,7 +167,8 @@ def exercise_core_100_upgrade(engine):
             c.execute(text("""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,revision,drawings)
                 VALUES(:u,:i,3,CAST(:d AS jsonb))"""),dict(u=owner,i=instrument,d=json.dumps([dict(kind="horizontal",anchors=[dict(time_ms=1767225600000,price=123)])])))
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_107"
+            command.upgrade(config_for("core",connection=c),"core_107")
+            assert MigrationContext.configure(c).get_current_revision()=="core_107"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert export_owned(c,owner,saved["strategy_id"])==before
@@ -192,10 +193,41 @@ def exercise_core_100_upgrade(engine):
                     with c.begin_nested():c.execute(text(sql))
                     raise AssertionError("Chart history mutation permitted")
                 except DBAPIError:pass
+            # Real populated core107 -> core108 upgrade, in this rollback-only
+            # transaction: preserve old parent report and zlib chart bytes.
+            import zlib
+            run=uuid4()
+            legacy_report=dict(backtest_performed=True,execution_eligible=False,
+                live_orders_enabled=False,result=dict(trades=[dict(net=130)],
+                stats=dict(all=dict(net=130)),meta=dict(fixture=True)))
+            legacy_charts=zlib.compress(b'{"0:0":{"fixture":true}}')
+            c.execute(text("""INSERT INTO gb_private.completed_backtest_reports
+                (owner_id,run_id,strategy_id,revision_hash,request_hash,input_snapshot,report,charts)
+                VALUES(:u,:r,:s,:h,:d,CAST(:i AS jsonb),CAST(:p AS jsonb),:charts)"""),
+                dict(u=owner,r=run,s=saved["strategy_id"],h=saved["snapshot_hash"],d="d"*64,
+                i=json.dumps(settings),p=json.dumps(legacy_report),charts=legacy_charts))
+            legacy_bytes=c.execute(text("""SELECT report,input_snapshot,charts,created_at
+                FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r"""),
+                dict(u=owner,r=run)).one()
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_108"
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            after=c.execute(text("""SELECT report,input_snapshot,charts,created_at,storage_format,attempt_id
+                FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r"""),
+                dict(u=owner,r=run)).one()
+            assert tuple(after[:4])==tuple(legacy_bytes)
+            assert tuple(after[4:])==("legacy_v1",None)
+            assert read_owned(c,owner,str(run))["result"]==legacy_report["result"]
+            assert read_chart(c,owner,str(run),0,0)=={"fixture":True}
+            assert list_owned(c,owner,saved["strategy_id"],saved["snapshot_hash"])["items"][0]["run_id"]==str(run)
+            for table in ("backtest_paged_attempts","backtest_paged_pages","backtest_paged_freezes"):
+                assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(stranger)))
+            assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports")).scalar_one()==0
             assert drawing_refs(c,stranger)==[]
             try:inspect_drawing(c,stranger,refs[0]);raise AssertionError("Foreign chart history")
             except Denied:pass
         finally:
             tx.rollback()
-    print("CORE 100 THROUGH 106 JOURNAL TO 107 UPGRADE PASS: saved revision and legacy chart reopen unchanged; no invented prior chart or reports; owner isolation",flush=True)
+    print("CORE 100 THROUGH 107 TO 108 UPGRADE PASS: saved revision, legacy chart and populated completed report preserved; no invented staged attempt; owner isolation",flush=True)

@@ -43,6 +43,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_105').down_revision, 'core_104')
         self.assertEqual(revisions.get_revision('core_106').down_revision, 'core_105')
         self.assertEqual(revisions.get_revision('core_107').down_revision, 'core_106')
+        self.assertEqual(revisions.get_revision('core_108').down_revision, 'core_107')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -60,7 +61,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_107', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_108', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -135,6 +136,29 @@ class Tests(unittest.TestCase):
         self.assertNotIn('GRANT DELETE ON '+table,sql)
         self.assertNotIn('INSERT INTO '+table,sql)
         self.assertIn("SET version_num='core_107'",sql)
+
+    def test_paged_backtest_migration_preserves_legacy_and_staging_guards(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_107:core_108',sql=True)
+        sql=output.getvalue()
+        for name in ('backtest_paged_attempts','backtest_paged_pages','backtest_paged_freezes'):
+            table='gb_private.'+name
+            self.assertIn('CREATE TABLE '+table,sql)
+            self.assertIn('GRANT SELECT,INSERT ON '+table+' TO gb_core_runtime',sql)
+            self.assertIn('ALTER TABLE '+table+' FORCE ROW LEVEL SECURITY',sql)
+            self.assertIn('REVOKE ALL ON '+table+' FROM PUBLIC',sql)
+            self.assertNotIn('GRANT UPDATE ON '+table,sql)
+            self.assertNotIn('GRANT DELETE ON '+table,sql)
+        self.assertIn("ADD COLUMN storage_format text NOT NULL DEFAULT 'legacy_v1'",sql)
+        self.assertIn("storage_format='paged_v1' AND attempt_id IS NOT NULL AND octet_length(charts)=0",sql)
+        self.assertIn('CREATE TRIGGER bpp_guard_append',sql)
+        self.assertIn('CREATE TRIGGER bpf_guard_freeze',sql)
+        self.assertIn('CREATE TRIGGER cbr_paged_guard_publish',sql)
+        self.assertIn("encode(sha256(payload),'hex')=compressed_sha256",sql)
+        self.assertIn("current_setting('transaction_isolation') <> 'read committed'",sql)
+        self.assertNotIn('DROP TABLE',sql)
+        self.assertNotIn('UPDATE gb_private.completed_backtest_reports',sql)
+        self.assertIn("SET version_num='core_108'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()
