@@ -214,9 +214,18 @@ def exercise_source_snapshot_pipeline(pools,admin,owner,saved,settings,scope,eng
         from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
         from gb_backend.strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
         from gb_backend.strategy import pg_backtest_result_views as result_views
+        # The core109 quota reserves payload + 8MiB manifest + 512B/frame,
+        # even for an interrupted attempt. Six one-MiB/1024-frame attempts
+        # consume 57MiB, and seven need 66.5MiB (not the earlier 64MiB).
+        # Verify the exact fixture accounting before admitting one more.
+        reservation=1024*1024+8*1024*1024+1024*512
         with admin.begin() as c:
+            used=c.execute(text("""SELECT used_attempts,used_bytes
+                FROM gb_private.model_snapshot_quota WHERE singleton""")).one()
+            assert tuple(used)==(6,6*reservation),used
             c.execute(text("""UPDATE gb_private.model_snapshot_quota
-                SET global_attempts=7,owner_attempts=7 WHERE singleton"""))
+                SET global_attempts=7,owner_attempts=7,global_bytes=:capacity,owner_bytes=:capacity
+                WHERE singleton"""),dict(capacity=7*reservation))
         input_policy=LongInputPolicy(calendar_days=732,partition_days=7,max_raw_option_rows=250000,
             max_series=1000,max_source_payload_bytes=128*1024*1024,
             max_typed_payload_bytes=64*1024*1024,max_series_rows=250000)
