@@ -152,6 +152,52 @@ class PartitionReadTests(unittest.TestCase):
             # daily run would not retain this exact inter-session history.
             self.assertNotEqual(b["trades"][0]["lots"],b["trades"][1]["lots"])
 
+    def test_owned_receipt_reuses_private_lists_and_preserves_exact_raw_evidence(self):
+        from copy import deepcopy
+        from gb_backend.database.reference_plans import canonical
+        scope=dict(BODY,spot_source=UPSTOX_SOURCE,option_archive="upstox_option")
+        spot=[dict(r) for r in self.spot[FIRST][:4]]
+        options=[dict(r) for r in self.options[FIRST][:4]]
+        # Include raw count precision limits and unknowns in the same input;
+        # both default and consuming callers must keep the exact receipt.
+        spot[0]["volume"]=None
+        options[0]["volume"]=None
+        options[1]["oi"]=None
+        options[2]["volume"]=2**53+1
+        options[3]["oi_zero_ambiguous"]=True
+        before_spot,before_options=deepcopy(spot),deepcopy(options)
+        refs=list(spot)+list(options)
+        expected=h._dataset_receipt(scope,spot,self.contracts,options,reviewed_open_dates=[FIRST.isoformat()])
+        self.assertEqual((spot,options),(before_spot,before_options))
+        self.assertIsNot(expected[0]["spot"],spot)
+        self.assertIsNot(expected[0]["options"],options)
+        # Consuming is explicit; only the new result and this private list
+        # share references. No externally held raw row is mutated.
+        data,receipt=h._dataset_receipt(scope,spot,self.contracts,options,consume_rows=True,
+                                        reviewed_open_dates=[FIRST.isoformat()])
+        self.assertIs(data["spot"],spot)
+        self.assertIs(data["options"],options)
+        self.assertEqual((data,receipt),expected)
+        self.assertEqual(canonical(data),canonical(expected[0]))
+        self.assertEqual(canonical(receipt),canonical(expected[1]))
+        self.assertEqual(refs,before_spot+before_options)
+        self.assertEqual(receipt["option_volume_precision_limited"],1)
+        self.assertEqual(receipt["option_oi_unknown"],2)
+
+    def test_partition_reader_consumes_only_its_own_accumulations(self):
+        from copy import deepcopy
+        before_spot,before_options=deepcopy(self.spot),deepcopy(self.options)
+        with patch.object(h,"_dataset_receipt",wraps=h._dataset_receipt) as finalize:
+            (data,receipt),_=self.read(days=1)
+        finalize.assert_called_once()
+        self.assertIs(finalize.call_args.kwargs.get("consume_rows"),True)
+        self.assertIs(data["spot"],finalize.call_args.args[1])
+        self.assertIs(data["options"],finalize.call_args.args[3])
+        self.assertEqual((self.spot,self.options),(before_spot,before_options))
+        self.assertEqual(receipt["state"],"stored_history")
+        self.assertIsInstance(data["options"][0]["trade_day"],str)
+        self.assertIsInstance(self.options[FIRST][0]["trade_day"],date)
+
     def test_saved_route_partitions_31_day_window_and_keeps_exact_whole_receipt(self):
         early=FIRST-timedelta(days=28)
         long_body=dict(BODY,first=early.isoformat())
