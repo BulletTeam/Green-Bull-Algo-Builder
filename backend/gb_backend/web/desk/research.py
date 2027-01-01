@@ -102,8 +102,8 @@ const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷'
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriteria=null,scanBusy=false;
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
-let scanTimelineOpen=null;
-function scanTimelineReset(){if(scanTimelineOpen){scanTimelineOpen=null;if($('labDetail').open)$('labDetail').close();}}
+let scanTimelineOpen=null,scanCatalogOpen=null;
+function scanTimelineReset(){if(scanTimelineOpen||scanCatalogOpen){scanTimelineOpen=null;scanCatalogOpen=null;if($('labDetail').open)$('labDetail').close();}}
 const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null,scanHistoryCursor=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
 const SCAN_PREVIOUS_PAGE_LIMIT=32;let scanPreviousPages=[],scanPageEpoch=null;
@@ -320,7 +320,8 @@ function renderScanConditions(page,r,ownerEpoch){
 function renderScanConditionContent(page,r,earlier){
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state+(page.cutoff_day?' · retained cutoff '+page.cutoff_day:'');
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
-   if(earlier)d.append(node('p','Earlier compatible retained window only. The active Scanner page is unchanged; not a new query.'));
+   if(earlier==='catalog')d.append(node('p','Exact retained catalog page SHA-256 '+page.evidence_sha256+'; the active Scanner page is unchanged. Not a new query.'));
+   else if(earlier)d.append(node('p','Earlier compatible retained window only. The active Scanner page is unchanged; not a new query.'));
    if(page.cutoff_day)d.append(node('p','Historical cutoff '+page.cutoff_day+' · page SHA-256 '+page.evidence_sha256+' · exact retained row only; no current observation substituted.'));
    labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
    const patternWindows=r.conditions.flatMap(x=>(x.pattern_windows||[]).map(p=>[x.path.join('.'),p.path.join('.'),p.method,p.requested_observations,p.available_observations,p.first_day,p.last_day,p.candidate_sha256]));
@@ -434,9 +435,123 @@ function renderScanTimeline(page,row,ownerEpoch){
  if(!$('labDetail').open)$('labDetail').showModal();
  return true;
 }
+// Search only exact retained receipts for the active scan and cutoff.
+const SCAN_CATALOG_LOCAL_PAGE=50;
+function scanCatalogCurrent(w){
+ if(!w||w!==scanCatalogOpen||w.ownerEpoch!==epoch||w.anchor!==scanPage)return false;
+ if(w.historical)return w.history===scanHistory&&scanHistoryEpoch===epoch&&w.revision===scanHistoryRev&&
+   w.request===scanHistoryRequest&&w.cursor===scanHistoryCursor&&w.cutoff===scanPage.cutoff_day&&
+   w.start===scanHistoryRangeStart&&w.end===scanHistoryRangeEnd;
+ return scanPageEpoch===epoch&&w.revision===scanRevision&&w.request===scanPageRequest&&w.cursor===scanDatasetCursor;
+}
+function scanCatalogRows(w){
+ const result={entries:[],pages:0,excluded:0,conflictingCursors:0,withheldRows:0,openLinks:0,firstPageRetained:false};
+ if(!scanCatalogCurrent(w))return result;
+ const anchor=w.anchor,expected=anchor.criteria,candidates=[{page:anchor,cursor:w.cursor}];
+ if(w.historical){
+  for(const cached of scanHistoryPrevious.slice(-SCAN_HISTORY_PREVIOUS_LIMIT)){
+   const h=cached.history;
+   if(cached.epoch!==epoch||cached.request!==w.request||cached.start!==w.start||cached.end!==w.end||
+      !h||h.criteria_sha256!==w.history.criteria_sha256||h.range_end!==w.end||!Array.isArray(h.days)){
+    result.excluded++;continue;
+   }
+   const pages=h.days.filter(p=>p.cutoff_day===w.cutoff);
+   if(pages.length!==1){result.excluded++;continue;}
+   candidates.push({page:pages[0],cursor:cached.cursor});
+  }
+ }else for(const cached of scanPreviousPages.slice(-SCAN_PREVIOUS_PAGE_LIMIT)){
+  if(cached.epoch!==epoch||cached.request!==w.request){result.excluded++;continue;}
+  candidates.push({page:cached.page,cursor:cached.cursor});
+ }
+ const byCursor=new Map(),conflicts=new Set();
+ for(const entry of candidates){
+  const p=entry.page,key=entry.cursor;
+  if(!p||p.criteria_sha256!==anchor.criteria_sha256||p.source!==anchor.source||p.timeframe!==anchor.timeframe||
+     p.as_of_cutoff_exclusive!==anchor.as_of_cutoff_exclusive||(p.cutoff_day??null)!==w.cutoff||
+     !scanPageReceiptMatches(p,expected,key,expected.as_of??null)){result.excluded++;continue;}
+  if(conflicts.has(key))continue;
+  const previous=byCursor.get(key);
+  if(previous&&(previous.page.evidence_sha256!==p.evidence_sha256||JSON.stringify(previous.page.items)!==JSON.stringify(p.items))){
+   byCursor.delete(key);conflicts.add(key);continue;
+  }
+  if(!previous)byCursor.set(key,entry);
+ }
+ result.conflictingCursors=conflicts.size;result.pages=byCursor.size;result.firstPageRetained=byCursor.has(null);
+ const rows=[],identities=new Map(),symbols=new Map(),withheld=new Set();
+ for(const [cursor,entry] of byCursor){
+  if(entry.page.next!==null&&!byCursor.has(entry.page.next))result.openLinks++;
+  for(const row of entry.page.items){
+   const selected={page:entry.page,cursor,row},key=row.exchange+':'+row.symbol;
+   if(identities.has(row.instrument_id)){withheld.add(identities.get(row.instrument_id));withheld.add(selected);}
+   if(symbols.has(key)){withheld.add(symbols.get(key));withheld.add(selected);}
+   identities.set(row.instrument_id,selected);symbols.set(key,selected);rows.push(selected);
+  }
+ }
+ result.withheldRows=withheld.size;result.entries=rows.filter(x=>!withheld.has(x));return result;
+}
+function scanCatalogSelect(w,entry){
+ if(!scanCatalogCurrent(w)||!w.displayed?.includes(entry))return false;
+ const fresh=scanCatalogRows(w);
+ if(!fresh.entries.some(x=>x.page===entry.page&&x.row===entry.row&&x.cursor===entry.cursor))return false;
+ scanTimelineReset();return renderScanConditionContent(entry.page,entry.row,'catalog');
+}
+function scanCatalogFiltered(entries,query,state,sort){
+ const q=query.trim().toUpperCase(),allowed=['all','match','no_match','unknown'];
+ if(!allowed.includes(state)||!['symbol','close','change_pct','volume'].includes(sort))return [];
+ return entries.filter(x=>(state==='all'||x.row.state===state)&&x.row.symbol.includes(q)).sort((a,b)=>{
+  if(sort!=='symbol'){
+   const n=scanNumericDescending(scanNumericKey(a.row[sort]),scanNumericKey(b.row[sort]));if(n)return n;
+  }
+  return a.row.symbol.localeCompare(b.row.symbol)||a.row.instrument_id.localeCompare(b.row.instrument_id);
+ });
+}
+function renderScanCatalogLocal(w,host,query,state,sort,offset){
+ if(!scanCatalogCurrent(w))return false;
+ const r=scanCatalogRows(w),rows=scanCatalogFiltered(r.entries,query,state,sort);
+ const last=Math.max(0,Math.ceil(rows.length/SCAN_CATALOG_LOCAL_PAGE)-1);
+ const page=Math.min(last,Math.max(0,Number.isSafeInteger(offset)?offset:0));
+ w.displayed=rows.slice(page*SCAN_CATALOG_LOCAL_PAGE,(page+1)*SCAN_CATALOG_LOCAL_PAGE);
+ const max=w.historical?(SCAN_HISTORY_PREVIOUS_LIMIT+1)*50:(SCAN_PREVIOUS_PAGE_LIMIT+1)*50;
+ host.replaceChildren(node('p',r.pages+' compatible retained catalog pages · '+r.entries.length+' distinct retained rows · '+rows.length+' matching display filter. Maximum '+max+' cached rows; pages acquired separately (not atomic), not complete universe coverage.'),
+  node('p',r.excluded+' incompatible pages/windows excluded · '+r.conflictingCursors+' conflicting cursors withheld · '+r.withheldRows+' duplicate identity rows withheld · '+r.openLinks+' unresolved next links · starting page '+(r.firstPageRetained?'retained':'not retained')+'.'),
+  node('p',rows.length?'Displaying retained rows '+(page*SCAN_CATALOG_LOCAL_PAGE+1)+'–'+(page*SCAN_CATALOG_LOCAL_PAGE+w.displayed.length)+' of '+rows.length:'No rows in selected retained display filter.'));
+ if(w.displayed.length){
+  labTable(host,['Symbol','State','Close','Change (%)','Volume','Observed day','Source acquired','Observation SHA-256','Source page SHA-256'],
+    w.displayed.map(({page:p,row:x})=>[x.symbol,x.state.replaceAll('_',' '),x.close,x.change_pct,x.volume,x.day,x.fetched_at,x.observation_sha256,p.evidence_sha256]));
+  const actions=node('div','');actions.className='scan-controls';actions.setAttribute('aria-label','Inspect exact retained catalog row conditions');
+  for(const entry of w.displayed)actions.append(scanButton(entry.row.symbol+' · Conditions',()=>scanCatalogSelect(w,entry)));
+  host.append(actions);
+ }
+ const nav=node('div','');nav.className='scan-controls';
+ const prev=scanButton('Previous local retained results',()=>renderScanCatalogLocal(w,host,query,state,sort,page-1)),
+       next=scanButton('Next local retained results',()=>renderScanCatalogLocal(w,host,query,state,sort,page+1));
+ prev.disabled=page===0;next.disabled=page===last;nav.append(prev,next);host.append(nav);return true;
+}
+function renderScanCatalog(page,ownerEpoch){
+ if(!page||page!==scanPage||ownerEpoch!==epoch||!(page.cutoff_day?scanHistoryEpoch===epoch:scanPageEpoch===epoch))return false;
+ const historical=!!page.cutoff_day,request=historical?scanHistoryRequest:scanPageRequest;
+ if(!request)return false;
+ scanTimelineReset();
+ const w={ownerEpoch,anchor:page,historical,history:historical?scanHistory:null,request,
+   revision:historical?scanHistoryRev:scanRevision,cursor:historical?scanHistoryCursor:scanDatasetCursor,
+   start:scanHistoryRangeStart,end:scanHistoryRangeEnd,cutoff:page.cutoff_day??null,displayed:[]};
+ scanCatalogOpen=w;
+ $('labDetailTitle').textContent='Search retained catalog pages'+(w.cutoff?' · cutoff '+w.cutoff:'');
+ const d=$('labDetailBody'),controls=node('div',''),output=node('div','');controls.className='scan-controls';
+ const query=node('input','');query.value=$('scanSearch').value||'';query.maxLength=40;
+ const state=node('select',''),sort=node('select','');
+ for(const [value,label] of [['all','All states'],['match','Match'],['no_match','No match'],['unknown','Unknown']]){const opt=node('option',label);opt.value=value;state.append(opt);}
+ for(const [value,label] of [['symbol','Symbol'],['close','Close descending'],['change_pct','Change descending'],['volume','Volume descending']]){const opt=node('option',label);opt.value=value;sort.append(opt);}
+ state.value=$('scanState').value||'match';sort.value=$('scanSort').value||'symbol';
+ const refresh=()=>renderScanCatalogLocal(w,output,query.value,state.value,sort.value,0);
+ query.oninput=state.onchange=sort.onchange=refresh;
+ controls.append(scanLabel('Retained symbol search',query),scanLabel('Retained result state',state),scanLabel('Retained result sort',sort));
+ d.replaceChildren(node('p','Only exact already returned pages for this active request and cutoff. No new market query, no switch of active page, no bulk export or trade action.'),controls,output);
+ refresh();if(!$('labDetail').open)$('labDetail').showModal();return true;
+}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanDatasetRefresh();if(!scanPage)return;
- const rows=visibleScanRows();host.append(node('p','Displayed '+rows.length+' of '+scanPage.scanned+' scanned on this catalog page. Filters only change the display, not sealed evidence.'));$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
+ const rows=visibleScanRows(),catalogPage=scanPage,catalogEpoch=epoch;host.append(scanButton('Search retained catalog pages',()=>renderScanCatalog(catalogPage,catalogEpoch)),node('p','Displayed '+rows.length+' of '+scanPage.scanned+' scanned on this catalog page. Filters only change the display, not sealed evidence.'));$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
  const table=node('table',''),head=table.createTHead().insertRow();
  for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
  const body=table.createTBody();for(const r of rows){
@@ -543,7 +658,7 @@ function scanPageEntry(){
  return {page:scanPage,request:scanPageRequest,cursor:scanDatasetCursor,epoch:scanPageEpoch};
 }
 function scanSetPage(entry,retained=false){
- const r=entry.page;scanPage=r;scanPageRequest=entry.request;scanDatasetCursor=entry.cursor;scanPageEpoch=entry.epoch;
+ scanTimelineReset();const r=entry.page;scanPage=r;scanPageRequest=entry.request;scanDatasetCursor=entry.cursor;scanPageEpoch=entry.epoch;
  $('scanStatus').textContent=(retained?'Retained previous page: ':'Page: ')+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
  $('scanNext').disabled=!r.next;renderScanResults();scanPreviousControls();
 }
@@ -811,7 +926,7 @@ function movementDetail(m,component){
  node('p','Source acquisition: '+(m.fetched_at||'Unavailable')),node('p',m.method));
  if(!$('labDetail').open)$('labDetail').showModal();
 }
-$('labDetailClose').onclick=()=>{scanTimelineOpen=null;$('labDetail').close();};
+$('labDetailClose').onclick=()=>{scanTimelineOpen=null;scanCatalogOpen=null;$('labDetail').close();};
 function renderDNAValidation(host,d){
  const v=d?.validation;if(!v)return;
  host.append(node('p','Chronological holdouts: '+v.samples+' · pattern MAE (pp) '+(v.mae_pp??'Unavailable')+' · prior-mean MAE (pp) '+(v.baseline_mae_pp??'Unavailable')),node('p',v.method));
