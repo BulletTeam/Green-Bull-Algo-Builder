@@ -43,7 +43,9 @@ function dockDatasetTransform(host,l){
    out.append(node('p',result.method));
    labTable(out,['Group','Rows','Known volume','Unknown volume','Known changes',...names,'Source days','Group receipt'],result.pivot.map(g=>[g.group,g.observations,g.known_volume_count,g.unknown_volume_count,g.known_change_count,...scope.metrics.map(k=>g.values[k]),g.source_days.join(', '),g.input_rows_sha256]));
    if(result.rows.length){
-    dockNumericChart(out,result.rows,[['Stored close',x=>x.close]],'Filtered exact stored closes');
+    // The renderer breaks timed series at absent calendar observations.
+    // Chart coordinates are a separate view, not part of the sealed receipt.
+    dockNumericChart(out,result.rows.map(x=>({...x,minute:Date.parse(x.day+'T00:00:00Z')/86400000})),[['Stored close',x=>x.close]],'Filtered exact stored closes');
     labTable(out,['Date','Close','Volume','Prior-observed change (%)','Prior observation','Acquired','Source row SHA-256'],result.rows.map(x=>[x.day,x.close,x.volume,x.change_from_previous_observed_pct,x.preceding_day,x.fetched_at,x.source_row_sha256]));
    }else out.append(node('p','No retained observations match these explicit filters.'));
    out.append(dockButton('Export exact filter/pivot receipt',()=>{if(alive())dockDownload('greenbull-dataset-transform.json',replayCanonicalJSON(result));}));
