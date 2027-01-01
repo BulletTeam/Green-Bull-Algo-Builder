@@ -1,8 +1,8 @@
 """Read bounded partitions into ONE canonical historical engine input.
 
-This is the retained, read-only input stage for a future long-window Backtest.
-It is not a separate backtest engine and it is not a production route.  The
-existing aggregate option-row/identity limits still apply. A caller must not
+This is the retained, read-only input stage for central saved Backtest.
+It is not a separate backtest engine. The public route retains its existing
+window cap, and aggregate option-row/identity limits still apply. A caller must not
 run each partition independently: recursive sources, selected expiry, sizing
 and report statistics all depend on the full chronological input.
 """
@@ -145,8 +145,10 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                         raise ValueError("invalid partition spot identity")
                     absent = sorted(set(expected) - set(seen))
                 except (ValueError, KeyError, TypeError):
-                    absent = expected
-                    part, part_excluded = [], {}
+                    # The old whole-window reader rejected an invalid source
+                    # altogether, not just the partition where it failed.
+                    missing = list(_expected_minutes(reviewed))
+                    break
                 if absent:
                     missing.extend(absent)
                 else:
@@ -172,6 +174,13 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         # keep that same aggregate limit and never publish partial history.
         contracts_by_id, key_ids = {}, {}
         options, excluded, raw_option_rows = [], {}, 0
+        missing_options = set()
+
+        def invalid_options(reason):
+            gaps.extend(dict(date=day.isoformat(), reason="unsupported_archived_option_evidence")
+                        for day in sorted(reviewed))
+            return unavailable(reason)
+
         for a, b, days in partitions:
             if not days:
                 continue
@@ -187,9 +196,9 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 _validate_excluded(part_excluded, {d.isoformat() for d in days})
                 raw_option_rows += len(part) + sum(part_excluded.values())
                 if raw_option_rows > history.MAX_OPTION_ROWS:
-                    return unavailable("partition_aggregate_option_budget_exceeded")
+                    return invalid_options("partition_aggregate_option_budget_exceeded")
                 if len(contracts) > history.MAX_CONTRACTS:
-                    return unavailable("partition_contract_budget_exceeded")
+                    return invalid_options("partition_contract_budget_exceeded")
                 part_ids = set()
                 for contract in contracts:
                     verify_identity(contract)
@@ -206,7 +215,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                     contracts_by_id[identity] = contract
                     key_ids[key] = identity
                 if len(contracts_by_id) > history.MAX_CONTRACTS:
-                    return unavailable("partition_aggregate_contract_budget_exceeded")
+                    return invalid_options("partition_aggregate_contract_budget_exceeded")
 
                 seen, present = set(), set()
                 previous = None
@@ -225,16 +234,16 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                     seen.add(pair)
                     present.add(day)
                     previous = pair
-                if days - present:
-                    gaps.extend(dict(date=day.isoformat(), reason="missing_exact_archived_options")
-                                for day in sorted(days - present))
-                    return unavailable("history_unavailable")
+                missing_options.update(days - present)
                 options.extend(part)
                 excluded.update(part_excluded)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
-                gaps.extend(dict(date=day.isoformat(), reason="unsupported_archived_option_evidence")
-                            for day in sorted(days))
-                return unavailable("history_unavailable")
+                return invalid_options("history_unavailable")
+
+        if missing_options:
+            gaps.extend(dict(date=day.isoformat(), reason="missing_exact_archived_options")
+                        for day in sorted(missing_options))
+            return unavailable("history_unavailable")
 
         retained = {r["series_id"] for r in options}
         contracts = sorted((r for identity, r in contracts_by_id.items() if identity in retained),

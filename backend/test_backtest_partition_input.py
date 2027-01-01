@@ -152,6 +152,122 @@ class PartitionReadTests(unittest.TestCase):
             # daily run would not retain this exact inter-session history.
             self.assertNotEqual(b["trades"][0]["lots"],b["trades"][1]["lots"])
 
+    def test_saved_route_partitions_31_day_window_and_keeps_exact_whole_receipt(self):
+        early=FIRST-timedelta(days=28)
+        long_body=dict(BODY,first=early.isoformat())
+        open_days={early,*DAYS}
+        for i in range(28):
+            day=early+timedelta(days=i)
+            stamp=day.isoformat()
+            for seg in ("NSE_EQ","NSE_FNO"):
+                self.calendar[(seg,stamp)]=session_row(seg,stamp,
+                    "open" if day==early else "closed",URL,
+                    [("09:15","15:30",URL)] if day==early else [])
+        self.spot[early]=[dict(r,minute=r["minute"]-28*1440) for r in self.spot[FIRST]]
+        self.options[early]=[dict(r,ts=r["ts"]-28*86400,trade_day=early)
+                             for r in self.options[FIRST]]
+        def options(c,scope,first,last,*,reviewed_days,excluded,expiry_scope=None):
+            self.assertIs(c,self.connection)
+            self.assertEqual(expiry_scope or (first,last),(early,LAST))
+            for day in reviewed_days:
+                excluded[day.isoformat()]=3
+            return self.contracts,sorted(
+                (r for day in reviewed_days for r in self.options[day]),
+                key=lambda r:(r["series_id"],r["ts"],r["revision_epoch"]))
+        # Independent whole-window canonical reference, not a second call to
+        # the segmented helper. Include closed days' calendar witnesses.
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        scope=dict(long_body,spot_source=UPSTOX_SOURCE,option_archive="upstox_option")
+        expected=h._dataset_receipt(scope,
+            [r for day in sorted(open_days) for r in self.spot[day]],
+            sorted(self.contracts,key=lambda c:(c["expiry"],c["option_type"],Decimal(c["strike"]),c["series_id"])),
+            sorted((r for day in open_days for r in self.options[day]),
+                key=lambda r:(r["series_id"],r["ts"],r["revision_epoch"])),
+            calendar_verified=True,source_policy="one_complete_spot_archive",
+            reviewed_open_dates=sorted(d.isoformat() for d in open_days),
+            calendar_evidence={
+                day.isoformat():[reviewed_calendar_day(self.calendar,seg,day.isoformat()).get("evidence_digest")
+                                 for seg in ("NSE_EQ","NSE_FNO")]
+                for day in (early+timedelta(days=i) for i in range(31))},
+            reviewed_spot_minutes=len(open_days)*375,
+            excluded_outside_reviewed_session={d.isoformat():3 for d in open_days},
+            excluded_spot_outside_reviewed_session={d.isoformat():2 for d in open_days},
+            gaps=[])
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=self.calendar) as cal, \
+                patch.object(h,"_spot_rows",side_effect=self.spot_read) as spr, \
+                patch.object(h,"_option_rows",side_effect=options) as opr:
+            actual=h._automatic_history(self.pool,long_body,early,LAST,TODAY)
+            self.assertEqual(actual,expected)
+            self.pool.transaction.assert_called_once_with()
+            self.connection.exec_driver_sql.assert_called_once_with(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cal.assert_called_once_with(self.connection,long_body["first"],long_body["last"])
+            self.assertEqual([x.args[2:] for x in spr.call_args_list],
+                             [(early,FIRST-timedelta(days=1)),(FIRST,LAST)])
+            self.assertEqual([x.args[2:] for x in opr.call_args_list],
+                             [(early,FIRST-timedelta(days=1)),(FIRST,LAST)])
+            self.assertTrue(all(x.kwargs["expiry_scope"]==(early,LAST)
+                                for x in opr.call_args_list))
+            # The actual saved Backtest entry point consumes the same dataset
+            # and calls the existing engine once, over the full chronology.
+            raw=dict(general=dict(chart="spot",tf=1,win_from="09:15",win_to="09:23",
+                     sqoff="09:24",capital=20000,lots=2,size_mode="fixed",max_lots=10,
+                     slip=0,brokerage=0,charges_pct=0,**{"from":long_body["first"],"to":long_body["last"]}),
+                     ind={},cases=[dict(on=True,name="Basket",trigger="time",
+                     entry_time="09:20",time_stop=2,basket={},legs=[
+                     dict(action="BUY",opt=side,strike=dict(mode="offset",off=0),
+                          sl=dict(mode="none"),tp=dict(mode="none")) for side in ("CE","PE")])])
+            saved=dict(strategy_id="saved-fixture",snapshot_hash="fixture-hash",instrument="N50",settings=raw)
+            with patch.object(gb,"backtest",wraps=gb.backtest) as run:
+                out=h.run_saved_backtest(self.pool,saved,long_body,today=TODAY)
+            self.assertTrue(out["backtest_performed"],out["dataset"])
+            self.assertEqual(out["dataset"],expected[1])
+            self.assertEqual(len(out["result"]["trades"]),len(open_days))
+            self.assertFalse(out["live_orders_enabled"])
+            run.assert_called_once()
+            self.assertEqual(opr.call_count,4)
+        # Neither private nor automatic public path can use the helper
+        # to expand the route cap.
+        with self.assertRaisesRegex(ValueError,"1 to 31 calendar days"):
+            h.run_saved_backtest(self.pool,saved,dict(long_body,first=(early-timedelta(days=1)).isoformat()),
+                                 today=TODAY)
+
+    def test_legacy_unavailable_receipt_shape_remains_exact(self):
+        keys={"scope","state","gaps","source_policy","spot_rows","option_rows",
+              "coverage_verified","calendar_verified","live","execution_eligible"}
+        removed=self.calendar.pop(("NSE_EQ",LAST.isoformat()))
+        (data,receipt),_=self.read(monolithic=True)
+        self.assertIsNone(data)
+        self.assertEqual(set(receipt),keys)
+        self.assertEqual(receipt["state"],"history_unavailable")
+        self.assertEqual(receipt["gaps"],[dict(date=LAST.isoformat(),reason="reviewed_calendar_unavailable")])
+        self.calendar[("NSE_EQ",LAST.isoformat())]=removed
+        for day in DAYS:
+            for seg in ("NSE_EQ","NSE_FNO"):
+                self.calendar[(seg,day.isoformat())]=session_row(seg,day.isoformat(),"closed",URL,[])
+        (data,receipt),(_,spr,opr)=self.read(monolithic=True)
+        self.assertIsNone(data)
+        self.assertEqual(set(receipt),keys)
+        self.assertEqual(receipt["state"],"no_reviewed_open_sessions")
+        spr.assert_not_called()
+        opr.assert_not_called()
+
+    def test_missing_options_report_all_partitions_and_invalid_later_wins(self):
+        self.options[FIRST]=[]
+        self.options[LAST]=[]
+        (data,receipt),_=self.read(days=1)
+        self.assertIsNone(data)
+        self.assertEqual(receipt["gaps"],
+            [dict(date=d.isoformat(),reason="missing_exact_archived_options") for d in (FIRST,LAST)])
+        def invalid(c,scope,a,b,**kw):
+            if LAST in kw["reviewed_days"]:
+                raise ValueError("invalid archive evidence")
+            return self.option_read(c,scope,a,b,**kw)
+        (data,receipt),_=self.read(days=1,options=invalid)
+        self.assertIsNone(data)
+        self.assertEqual(receipt["gaps"],
+            [dict(date=d.isoformat(),reason="unsupported_archived_option_evidence") for d in sorted(DAYS)])
+
     def test_actual_reader_binds_local_observations_and_global_expiry_horizon(self):
         from gb_backend.database.derivative_plans import epoch_bounds
         contract=self.contracts[0]
