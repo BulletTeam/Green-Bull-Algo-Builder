@@ -98,7 +98,14 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertIsNone(r['actual_fees'])
         with patch('gb_backend.execution.transaction_cost.fill_cost', wraps=fill_cost) as canonical_cost:
             transaction_cost(dict(a,side='BUY'));canonical_cost.assert_called_once()
-        chart=dict(run_id='r',execution_mode='live',version=1,marker_source='groww_order_trade_observation',markers_truncated=False,markers=[dict(id='b:f',quantity=10,premium='99',contract_label='CE',time_ms=1000,source='broker')],execution_evidence=dict(markers=[dict(binding_id='b',fill_id='f',side='sell')]))
+        source="groww_order_trade_observation"
+        chart=dict(run_id='r',execution_mode='live',version=1,marker_source=source,markers_truncated=False,
+                   route_binding=dict(execution_account_id="fixture",providers=dict(execution_account_id="groww")),
+                   markers=[dict(id='b:f',quantity=10,premium='99',contract_label='CE',time_ms=1000,source=source)],
+                   execution_evidence=dict(run_id="r",execution_mode="live",source="live_run_broker_evidence",
+                       execution_provider="groww",account_id="fixture",execution_eligible=False,live_orders_enabled=False,
+                       markers=[dict(binding_id='b',fill_id='f',side='sell',quantity=10,premium="99",
+                                     source=source,timestamp="1970-01-01T00:00:01+00:00")]))
         r=execution_quality(chart,{'b:f':'100'});self.assertEqual(Decimal(r['signed_slippage']),10);self.assertIsNone(r['actual_fees']);self.assertEqual(r['benchmarked_fills'],1)
         with self.assertRaises(ValueError):execution_quality(chart,{'other':'100'})
         chart['marker_source']='unavailable';self.assertEqual(execution_quality(chart,{})['rows'],[])
@@ -297,12 +304,18 @@ class DurableExecutionReceiptTests(unittest.TestCase):
                  claimed_at=at(-10),outcome="unknown",outcome_recorded_at=at(20),
                  gb_fetch_completed_at=None,observation_saved_at=None)]
         self.evidence=dict(run_id=str(self.run),execution_mode="live",source="live_run_broker_evidence",
+            execution_provider="groww",account_id=str(self.owner),execution_eligible=False,live_orders_enabled=False,
+            complete_account_position=False,state="awaiting_reconciliation",recorded_attempts=2,
+            dispatch_states={str(self.attempt):"acknowledged",str(self.other):"unknown"},
+            pending_bindings=[str(self.attempt),str(self.other)],
+            legs=[dict(leg_id=str(uuid4()),remaining_quantity=3,observation_versions={str(self.attempt):1},
+                       pending_bindings=[str(self.attempt)]),
+                  dict(leg_id=str(uuid4()),remaining_quantity=0,observation_versions={str(self.other):None},
+                       pending_bindings=[str(self.other)])],
             markers=[dict(binding_id=str(self.attempt),fill_id="first",side="sell",quantity=2,premium="101",
                           timestamp=at(300).isoformat(),source="groww_order_trade_observation"),
                      dict(binding_id=str(self.attempt),fill_id="last",side="sell",quantity=1,premium="104",
-                          timestamp=at(350).isoformat(),source="groww_order_trade_observation"),
-                     dict(binding_id=str(self.other),fill_id="model",side="buy",quantity=20,premium="5",
-                          timestamp=at(200).isoformat(),source="paper_model_ledger")])
+                          timestamp=at(350).isoformat(),source="groww_order_trade_observation")])
 
     def test_timing_only_uses_exact_owner_scope_and_distinct_clocks(self):
         from unittest.mock import patch
@@ -343,6 +356,9 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(unconfirmed["lifecycle"]["broker_state"],"not_observed")
         self.assertEqual(unconfirmed["lifecycle"]["transport_failure_reason_state"],"not_recorded")
         self.assertEqual(reply["decision_review"]["state"],"not_recorded")
+        self.assertEqual(reply["confirmed_fill_source"],"groww_order_trade_observation")
+        self.assertEqual(reply["run_uncertainty"]["unobserved_attempts"],1)
+        self.assertEqual(reply["run_uncertainty"]["pending_observed_attempts"],1)
         self.assertFalse(reply["execution_eligible"])
 
     def test_existing_owner_report_seals_timing_separate_from_manual_benchmark(self):
@@ -354,9 +370,11 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         marker=self.evidence["markers"][0]
         marker_id=marker["binding_id"]+":"+marker["fill_id"]
         chart=dict(run_id=str(self.run),execution_mode="live",version=1,
-            marker_source="groww_order_trade_observation",markers_truncated=False,markers=[
-                dict(id=marker_id,quantity=2,premium="101",contract_label="TEST",time_ms=1000,
-                     source="groww_order_trade_observation")],execution_evidence=self.evidence,
+            marker_source="groww_order_trade_observation",markers_truncated=False,
+            route_binding=dict(execution_account_id=str(self.owner),providers=dict(execution_account_id="groww")),
+            markers=[dict(id=f["binding_id"]+":"+f["fill_id"],quantity=f["quantity"],premium=f["premium"],
+                          contract_label="TEST",time_ms=int(datetime.fromisoformat(f["timestamp"]).timestamp()*1000),
+                          source=f["source"]) for f in self.evidence["markers"]],execution_evidence=self.evidence,
             server_review=dict(state="last_review_recorded",reviewed_at=self.base.isoformat(),
                                decision_state="awaiting_entry_signal",candidate_count=0))
         connection=object()
@@ -389,3 +407,202 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(stale["state"],"evidence_changed")
         self.assertIsNone(stale["decision_code"])
         self.assertIsNone(stale["candidate_count"])
+
+    def test_kotak_owner_quality_uses_exact_confirmed_provider_despite_legacy_chart_label(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from copy import deepcopy
+        from gb_backend.workspace.trading import TradingMixin
+        from desk_auth import Denied
+        evidence=deepcopy(self.evidence)
+        evidence["execution_provider"]="kotak"
+        for fill in evidence["markers"]:fill["source"]="kotak_order_trade_observation"
+        chart=dict(run_id=str(self.run),execution_mode="live",version=1,
+            marker_source="groww_order_trade_observation",markers_truncated=False,
+            route_binding=dict(execution_account_id=str(self.owner),providers=dict(execution_account_id="kotak")),
+            markers=[dict(id=f["binding_id"]+":"+f["fill_id"],quantity=f["quantity"],premium=f["premium"],
+                          contract_label="TEST",time_ms=int(datetime.fromisoformat(f["timestamp"]).timestamp()*1000),
+                          source=f["source"]) for f in evidence["markers"]],execution_evidence=evidence)
+        connection=object()
+        host=SimpleNamespace(workspace=lambda token:nullcontext((connection,self.owner if token=="owner" else self.other)))
+        def retained(conn,who,rid):
+            if (conn,who,rid)!=(connection,self.owner,self.run):raise Denied("not_found")
+            return chart
+        with patch("pg_paper_checkpoints.read_chart",side_effect=retained),patch("gb_backend.workspace.run_diagnostics.q") as query:
+            query.return_value.mappings.return_value.all.return_value=self.rows
+            with self.assertRaisesRegex(Denied,"not_found"):
+                TradingMixin.lab_execution_quality(host,"stranger",{"run_id":str(self.run),"reference_prices":{}})
+            query.assert_not_called()
+            result=TradingMixin.lab_execution_quality(host,"owner",{"run_id":str(self.run),"reference_prices":{}})
+            self.assertEqual(query.call_args.kwargs["u"],self.owner)
+        self.assertEqual(result["source"],"kotak_order_trade_observation")
+        self.assertTrue(all(row["source"]=="kotak_order_trade_observation" for row in result["rows"]))
+        timing=result["timing_receipt"]
+        self.assertEqual(timing["execution_provider"],"kotak")
+        self.assertEqual(timing["confirmed_fill_source"],"kotak_order_trade_observation")
+        self.assertEqual((timing["attempts"][0]["confirmed_fill_quantity"],timing["attempts"][0]["confirmed_fill_vwap"]),(3,"102"))
+        self.assertEqual(timing["attempts"][0]["provider_first_confirmed_fill_at"],evidence["markers"][0]["timestamp"])
+        self.assertFalse(timing["execution_eligible"] or timing["run_uncertainty"]["recovery_authority"])
+        for mutate in (lambda c:c["route_binding"]["providers"].update(execution_account_id="groww"),
+                       lambda c:c["markers"][0].update(source="groww_order_trade_observation"),
+                       lambda c:c["execution_evidence"]["markers"][0].update(source="paper_model_ledger"),
+                       lambda c:c["markers"][0].update(quantity=999),
+                       lambda c:c["markers"].pop()):
+            disputed=deepcopy(chart);mutate(disputed)
+            with self.assertRaises(ValueError):execution_quality(disputed,{})
+
+    def test_wrong_provider_fill_never_contributes_to_timing(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from gb_backend.workspace.run_diagnostics import read_owner_execution_timing
+        disputed=deepcopy(self.evidence)
+        disputed["markers"].append(dict(disputed["markers"][0],source="paper_model_ledger",fill_id="model"))
+        with patch("gb_backend.workspace.run_diagnostics.q") as query:
+            query.return_value.mappings.return_value.all.return_value=self.rows
+            result=read_owner_execution_timing(None,self.owner,self.run,disputed)
+            self.assertIsNone(result["confirmed_fill_source"])
+            self.assertEqual(result["confirmed_fill_source_state"],"source_mismatch_or_unavailable")
+            self.assertTrue(all(x["confirmed_fill_quantity"] is None for x in result["attempts"]))
+
+    def test_whole_retained_ledger_summary_not_limited_to_recent_timing_page(self):
+        from uuid import uuid4
+        from copy import deepcopy
+        from gb_backend.execution.retained_run_evidence import run_uncertainty
+        evidence=deepcopy(self.evidence)
+        # 41 attempts plus the existing two: old pending orders omitted from
+        # a newest-40 timing page still belong to the complete run summary.
+        extra=[str(uuid4()) for _ in range(41)]
+        evidence["recorded_attempts"]+=len(extra)
+        for i,bid in enumerate(extra):
+            evidence["dispatch_states"][bid]="unknown" if i%2==0 else "not_claimed"
+            evidence["legs"][1]["observation_versions"][bid]=2 if i<40 else None
+        evidence["pending_bindings"].append(extra[-1])
+        evidence["legs"][1]["pending_bindings"].append(extra[-1])
+        evidence["cancel_states"]={str(self.attempt):dict(state="unknown",execution_eligible=False,live_orders_enabled=False)}
+        result=run_uncertainty(evidence,self.run)
+        self.assertEqual(result["recorded_attempts"],43)
+        self.assertEqual((result["unobserved_attempts"],result["pending_observed_attempts"],result["terminal_observed_attempts"]),(2,1,40))
+        self.assertEqual(result["transport_unknown_with_terminal_observation"],20)
+        self.assertEqual(result["pending_cancel_receipts"],1)
+        self.assertEqual(result["observed_open_legs"],1)
+        self.assertEqual(result["state"],"retained_run_review_required")
+        self.assertFalse(result["account_position_verified"] or result["retry_authority"])
+        self.assertNotIn(extra[-1],str(result))
+        for mutate in (lambda e:e.update(recorded_attempts=True),
+                       lambda e:e["pending_bindings"].pop(),
+                       lambda e:e["legs"][0]["observation_versions"].clear(),
+                       lambda e:e["cancel_states"][str(self.attempt)].update(state="cancelled_confirmed"),
+                       lambda e:e.update(complete_account_position=True)):
+            malformed=deepcopy(evidence);mutate(malformed)
+            out=run_uncertainty(malformed,self.run)
+            self.assertEqual(out["state"],"unavailable")
+            self.assertFalse(out["recovery_authority"] or out["retry_authority"])
+
+    def review_partition_fixture(self):
+        from copy import deepcopy
+        from uuid import uuid4
+        evidence=deepcopy(self.evidence)
+        extra=[str(uuid4()) for _ in range(41)]
+        evidence["recorded_attempts"]+=len(extra)
+        for i,bid in enumerate(extra):
+            evidence["dispatch_states"][bid]="unknown" if i%2==0 else "not_claimed"
+            evidence["legs"][1]["observation_versions"][bid]=2 if i<40 else None
+        evidence["pending_bindings"].append(extra[-1])
+        evidence["legs"][1]["pending_bindings"].append(extra[-1])
+        def cancel(state):
+            return dict(state=state,execution_eligible=False,live_orders_enabled=False)
+        evidence["cancel_states"]={str(self.attempt):cancel("acknowledged"),str(self.other):cancel("unknown"),
+                                   extra[1]:cancel("cancelled_confirmed")}
+        return evidence,extra
+
+    def test_distinct_retained_binding_review_partition_does_not_double_count_overlap(self):
+        from gb_backend.execution.retained_run_evidence import run_uncertainty
+        evidence,extra=self.review_partition_fixture()
+        summary=run_uncertainty(evidence,self.run);p=summary["binding_review_partition"]
+        self.assertEqual(p["classified_bindings"],43)
+        self.assertEqual(p["distinct_review_bindings"],23)
+        self.assertEqual(p["multiple_reason_bindings"],3)
+        self.assertEqual(p["no_listed_reason_bindings"],20)
+        self.assertEqual(p["reason_counts"],dict(unknown_dispatch=22,unobserved=2,pending_observed=1,pending_cancel=2))
+        self.assertEqual(p["cells"]["unknown"]["terminal_observed"]["no_receipt"],20)
+        self.assertEqual(p["cells"]["unknown"]["unobserved"]["pending_receipt"],1)
+        self.assertEqual(p["cells"]["acknowledged"]["pending_observed"]["pending_receipt"],1)
+        self.assertEqual(p["cells"]["not_claimed"]["terminal_observed"]["terminal_receipt"],1)
+        self.assertEqual(summary["observed_open_legs"],1)
+        self.assertEqual(sum(n for d in p["cells"].values() for o in d.values() for n in o.values()),43)
+        self.assertFalse(any(p[k] for k in ("account_position_verified","fresh_broker_verification",
+                                           "recovery_authority","retry_authority","execution_eligible","live_orders_enabled")))
+        self.assertNotIn(extra[0],str(p))
+        evidence["cancel_states"][str(self.other)]["state"]="cancelled_confirmed"
+        invalid=run_uncertainty(evidence,self.run)
+        self.assertEqual(invalid["state"],"unavailable");self.assertIsNone(invalid["binding_review_partition"])
+
+    def test_actual_recovery_review_renderer_checks_distinct_partition_and_has_no_controls(self):
+        import json,shutil,subprocess
+        from gb_backend.execution.retained_run_evidence import run_uncertainty
+        from gb_backend.web.desk.lab_market_workbench import JS
+        if not shutil.which("node"):self.skipTest("Node required")
+        evidence,_=self.review_partition_fixture()
+        summary=run_uncertainty(evidence,self.run)
+        code=JS[JS.index("function dockExecutionTiming("):JS.index("function dockCost(")]
+        script=r"""
+const assert=require('node:assert/strict');
+const node=(tag,text)=>({tag,text,children:[],append(...x){this.children.push(...x);}});
+const dockExecutionDecisionReview=()=>{};
+const labTable=(out,headers,rows)=>out.append(node('table',JSON.stringify({headers,rows})));
+"""+code+"\nconst summary="+json.dumps(summary,allow_nan=False)+";\n"+r"""
+const render=u=>{const out=node('div','');dockExecutionTiming(out,{method:'Retained evidence',attempts:[],run_uncertainty:u});return JSON.stringify(out);};
+const shown=render(summary);
+assert.match(shown,/23 distinct retained bindings/);
+assert.match(shown,/3 with multiple reasons/);
+assert.match(shown,/20 with none of these reasons/);
+assert.match(shown,/Open legs remain separate/);assert.match(shown,/Unknown dispatch with terminal observation 20/);
+assert.match(shown,/No current account-position verification, recovery or retry authority/);
+assert.doesNotMatch(shown,/"tag":"button"/);
+assert.match(shown,/Terminal cancel receipt/);
+for(const alter of [
+ u=>u.binding_review_partition.distinct_review_bindings++,
+ u=>u.binding_review_partition.multiple_reason_bindings++,
+ u=>u.binding_review_partition.cells.unknown.unobserved.pending_receipt++,
+ u=>u.binding_review_partition.cells.unknown.unobserved.no_receipt='1',
+ u=>u.binding_review_partition.cells.unknown.unobserved.terminal_receipt=1,
+ u=>u.binding_review_partition.reason_counts.pending_cancel++,
+ u=>u.binding_review_partition.recovery_authority=true,
+ u=>u.fresh_broker_verification=true,
+ u=>u.unobserved_by_dispatch.unknown++,
+ u=>u.transport_unknown_with_terminal_observation++,
+ u=>u.cancel_counts.unknown++
+]){
+ const bad=structuredClone(summary);alter(bad);const rendered=render(bad);
+ assert.match(rendered,/Distinct binding review partition unavailable/);
+ assert.doesNotMatch(rendered,/23 distinct retained bindings/);
+ assert.doesNotMatch(rendered,/"tag":"button"/);
+}
+"""
+        proc=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
+    def test_execution_report_renders_full_retained_summary_without_retry_control(self):
+        import shutil,subprocess
+        from gb_backend.web.desk.lab_market_workbench import JS
+        if not shutil.which("node"):self.skipTest("Node required")
+        code=JS[JS.index("function dockExecutionTiming("):JS.index("function dockCost(")]
+        script=r"""
+const assert=require('node:assert/strict');
+const node=(tag,text)=>({tag,text,children:[],append(...x){this.children.push(...x);}});
+const out=node('div','');
+const dockExecutionDecisionReview=()=>{};
+"""+code+r"""
+dockExecutionTiming(out,{method:'Retained evidence',attempts:[],confirmed_fill_source_state:'source_mismatch_or_unavailable',
+ run_uncertainty:{state:'retained_run_review_required',recorded_attempts:43,unobserved_attempts:2,
+ pending_observed_attempts:1,terminal_observed_attempts:40,dispatch_counts:{unknown:22},
+ transport_unknown_with_terminal_observation:20,pending_cancel_receipts:1,observed_open_legs:1}});
+const rendered=JSON.stringify(out);
+assert.match(rendered,/43 attempts/);assert.match(rendered,/Unknown dispatch 22/);
+assert.match(rendered,/terminal observation 20/);assert.match(rendered,/Observed open legs 1/);
+assert.match(rendered,/No current account-position verification, recovery or retry authority/);
+assert.match(rendered,/retained source mismatch/);assert.doesNotMatch(rendered,/"tag":"button"/);
+"""
+        proc=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(proc.returncode,0,proc.stderr)

@@ -102,16 +102,20 @@ const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷'
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriteria=null,scanBusy=false;
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
-const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null;
+let scanTimelineOpen=null;
+let scanCatalogOpen=null;
+function scanTimelineReset(){if(scanTimelineOpen||scanCatalogOpen){scanTimelineOpen=null;scanCatalogOpen=null;if($('labDetail').open)$('labDetail').close();}}
+const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null,scanHistoryCursor=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
+let scanDatasetCarry=null,scanDatasetOfferSerial=0;
 const SCAN_PREVIOUS_PAGE_LIMIT=32;let scanPreviousPages=[],scanPageEpoch=null;
-function scanDatasetReset(){scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
+function scanDatasetReset(){scanDatasetOfferSerial++;scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
 function scanDatasetReady(){return scanPageRequest!==null&&!!scanPage&&!scanPage.cutoff_day&&/^[a-f0-9]{64}$/.test(scanPage.evidence_sha256||'');}
 function scanDatasetRefresh(){ $('scanDatasetSave').disabled=scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size;$('scanDatasetStatus').textContent=scanDatasetSelected.size?scanDatasetSelected.size+' selected exact rows (maximum 12)':''; }
 
-function scanHistoryResetPrevious(){scanHistoryPrevious=[];scanHistoryEpoch=null;scanHistoryRangeStart=scanHistoryRangeEnd=scanHistoryWindowStart=null;$('scanHistoryPrevious').disabled=true;}
+function scanHistoryResetPrevious(){scanHistoryPrevious=[];scanHistoryEpoch=null;scanHistoryRangeStart=scanHistoryRangeEnd=scanHistoryWindowStart=scanHistoryCursor=null;$('scanHistoryPrevious').disabled=true;}
 function clearScanHistory(){
- scanHistoryResetPrevious();scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
+ scanTimelineReset();scanHistoryResetPrevious();scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
  if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
  scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
 }
@@ -248,7 +252,7 @@ function duplicateScanName(name,items){
 
 function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
 function clearScan(){
- invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+ scanDatasetCarry=null;invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
 }
 // Retained counts and prices can be exact decimal strings beyond the safe
 // Number integer/precision boundary. Compare the lexical decimal magnitude,
@@ -307,25 +311,299 @@ function scanDisplayedValue(row,key){
   return values.join(' | ');
  }catch(_){return 'Unavailable — incomplete matched leaf evidence';}
 }
+function scanRowCurrent(page,r,ownerEpoch){
+ return ownerEpoch===epoch&&page===scanPage&&Array.isArray(page?.items)&&page.items.includes(r)&&
+    (page.cutoff_day?scanHistoryEpoch===epoch&&scanHistory?.days.includes(page):scanPageEpoch===epoch);
+}
+function renderScanConditions(page,r,ownerEpoch){
+ if(!scanRowCurrent(page,r,ownerEpoch))return false;
+ scanTimelineReset();return renderScanConditionContent(page,r,false);
+}
+function renderScanConditionContent(page,r,earlier){
+   $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state+(page.cutoff_day?' · retained cutoff '+page.cutoff_day:'');
+   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
+   if(earlier==='catalog')d.append(node('p','Exact retained catalog page SHA-256 '+page.evidence_sha256+'; the active Scanner page is unchanged. Not a new query.'));
+   else if(earlier)d.append(node('p','Earlier compatible retained window only. The active Scanner page is unchanged; not a new query.'));
+   if(page.cutoff_day)d.append(node('p','Historical cutoff '+page.cutoff_day+' · page SHA-256 '+page.evidence_sha256+' · exact retained row only; no current observation substituted.'));
+   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   const patternWindows=r.conditions.flatMap(x=>(x.pattern_windows||[]).map(p=>[x.path.join('.'),p.path.join('.'),p.method,p.requested_observations,p.available_observations,p.first_day,p.last_day,p.candidate_sha256]));
+   if(patternWindows.length)labTable(d,['Condition','Operand','Distance method','Query points','Candidate points','First observed','Last observed','Candidate input SHA-256'],patternWindows);
+   if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
+   if(!$('labDetail').open)$('labDetail').showModal();
+
+ return true;
+}
+// These are references to already reviewed receipt objects; there is no
+// fetching, extrapolation, relabelled current chart or cross-page lookup.
+function scanTimelineFor(history,page,row){
+ if(!history||!Array.isArray(history.days)||history.days.length<1||history.days.length>7||
+    !history.days.includes(page)||!Array.isArray(page?.items)||!page.items.includes(row)||!SCAN_RECEIPT_HASH.test(history.evidence_sha256??''))return null;
+ const entries=[];let prior='';
+ for(const d of history.days){
+  if(!SCAN_RECEIPT_HASH.test(d.evidence_sha256??'')||typeof d.cutoff_day!=='string'||d.cutoff_day<=prior||!Array.isArray(d.items))return null;
+  const matched=d.items.filter(x=>x&&x.instrument_id===row.instrument_id);
+  if(matched.length!==1||matched[0].symbol!==row.symbol||matched[0].exchange!==row.exchange||
+     !SCAN_RECEIPT_HASH.test(matched[0].observation_sha256??'')||
+     !['match','no_match','unknown'].includes(matched[0].state))return null;
+  entries.push({page:d,row:matched[0]});prior=d.cutoff_day;
+ }
+ return entries;
+}
+function scanTimelineCurrent(witness){
+ return witness===scanTimelineOpen&&witness.ownerEpoch===epoch&&witness.history===scanHistory&&
+    witness.revision===scanHistoryRev&&witness.request===scanHistoryRequest&&witness.cursor===scanHistoryCursor&&
+    scanHistoryEpoch===epoch&&scanRowCurrent(witness.anchorPage,witness.anchorRow,witness.ownerEpoch);
+}
+function scanTimelineSelect(witness,entry){
+ if(!witness||!scanTimelineCurrent(witness)||!witness.entries.includes(entry))return false;
+ $('scanHistoryDay').value=entry.page.cutoff_day;
+ showScanHistoryDay();
+ return scanPage===entry.page&&renderScanConditions(entry.page,entry.row,witness.ownerEpoch);
+}
+// Explicit optional prior windows. Same exact catalog identity vector and
+// cursor, same retained owner/request/range; no fetch or cross-page stitching.
+function scanTimelinePriorEntries(witness){
+ const result={entries:[],conflicts:[],excluded:0,compatible:0};
+ if(!scanTimelineCurrent(witness))return result;
+ const anchor=witness.anchorPage,history=witness.history;
+ const vector=page=>Array.isArray(page?.items)?JSON.stringify(page.items.map(x=>[x.instrument_id,x.symbol,x.exchange])):null;
+ const expected=vector(anchor),dates=new Map(),conflict=new Set();
+ for(const retained of scanHistoryPrevious.slice(-SCAN_HISTORY_PREVIOUS_LIMIT)){
+  const h=retained.history;
+  if(!h||retained.epoch!==epoch||retained.request!==witness.request||retained.start!==scanHistoryRangeStart||
+     retained.end!==scanHistoryRangeEnd||retained.cursor!==witness.cursor||h.criteria_sha256!==history.criteria_sha256||
+     h.range_end!==history.range_end||h.next!==history.next||retained.windowStart!==h.window_start||
+     h.window_end>=history.window_start||!Array.isArray(h.days)||!h.days.length||!expected||
+     h.days.some(p=>vector(p)!==expected||p.next!==anchor.next)){
+   result.excluded++;continue;
+  }
+  const first=h.days[0],found=first.items.filter(x=>x.instrument_id===witness.anchorRow.instrument_id);
+  const exact=found.length===1?scanTimelineFor(h,first,found[0]):null;
+  if(!exact||exact[0].row.symbol!==witness.anchorRow.symbol||exact[0].row.exchange!==witness.anchorRow.exchange){
+   result.excluded++;continue;
+  }
+  result.compatible++;
+  for(const entry of exact){
+   const date=entry.page.cutoff_day;
+   if(date<scanHistoryRangeStart||date>=history.window_start||conflict.has(date))continue;
+   const old=dates.get(date);
+   if(old&&(old.page.evidence_sha256!==entry.page.evidence_sha256||JSON.stringify(old.row)!==JSON.stringify(entry.row))){dates.delete(date);conflict.add(date);continue;}
+   if(!old)dates.set(date,{...entry,retained});
+  }
+ }
+ result.entries=[...dates.values()].sort((a,b)=>a.page.cutoff_day.localeCompare(b.page.cutoff_day));
+ result.conflicts=[...conflict].sort();
+ return result;
+}
+function scanTimelineSelectPrior(witness,entry){
+ if(!scanTimelineCurrent(witness)||!witness.priorEntries?.includes(entry))return false;
+ const fresh=scanTimelinePriorEntries(witness);
+ if(!fresh.entries.some(x=>x.retained===entry.retained&&x.page===entry.page&&x.row===entry.row))return false;
+ scanTimelineReset();return renderScanConditionContent(entry.page,entry.row,true);
+}
+function scanTimelineIncludePrior(witness,host){
+ if(!scanTimelineCurrent(witness))return false;
+ const prior=scanTimelinePriorEntries(witness);witness.priorEntries=prior.entries;
+ host.replaceChildren(node('p',prior.entries.length+' earlier retained cutoff dates from '+prior.compatible+' compatible cached windows. '+prior.excluded+' incompatible windows excluded. Different windows were acquired separately (not atomic); missing dates are not filled. Maximum 63 retained cutoff dates including the current window, not full requested-range or universe coverage.'));
+ if(prior.conflicts.length)host.append(node('p','Conflicting retained cutoff evidence withheld: '+prior.conflicts.join(', ')));
+ if(!prior.entries.length)return true;
+ labTable(host,['Earlier cutoff','Retained window','State','Transition','Observed day','Source acquired','Close','Change (%)','Volume','Observations','Observation SHA-256','Page SHA-256'],
+   prior.entries.map(({page:p,row:r,retained})=>[p.cutoff_day,retained.history.window_start+' to '+retained.history.window_end,r.state.replaceAll('_',' '),r.transition?.state?.replaceAll('_',' ')||'unknown',
+      r.day,r.fetched_at,r.close,r.change_pct,r.volume,r.observations,r.observation_sha256,p.evidence_sha256]));
+ const buttons=node('div','');buttons.className='scan-controls';buttons.setAttribute('aria-label','Inspect earlier retained cutoff conditions without changing current page');
+ for(const entry of prior.entries)buttons.append(scanButton(entry.page.cutoff_day+' · '+entry.row.state.replaceAll('_',' '),()=>scanTimelineSelectPrior(witness,entry)));
+ host.append(buttons);return true;
+}
+function renderScanTimeline(page,row,ownerEpoch){
+ if(!page.cutoff_day||!scanRowCurrent(page,row,ownerEpoch))return false;
+ const entries=scanTimelineFor(scanHistory,page,row);
+ if(!entries)return false;
+ scanTimelineReset();
+ const witness={ownerEpoch,history:scanHistory,revision:scanHistoryRev,request:scanHistoryRequest,cursor:scanHistoryCursor,anchorPage:page,anchorRow:row,entries};
+ scanTimelineOpen=witness;
+ $('labDetailTitle').textContent=row.exchange+' '+row.symbol+' · retained cutoff history';
+ const d=$('labDetailBody');
+ d.replaceChildren(node('p','Exactly this retained catalog page and date window '+scanHistory.window_start+' to '+scanHistory.window_end+'. Not a new market query, trade or fresh signal.'),
+   node('p','History receipt SHA-256 '+scanHistory.evidence_sha256));
+ labTable(d,['Cutoff','State','Transition','Observed day','Source acquired','Close','Change (%)','Volume','Observations','Observation SHA-256','Page SHA-256'],
+   entries.map(({page:p,row:r})=>[p.cutoff_day,r.state.replaceAll('_',' '),r.transition?.state?.replaceAll('_',' ')||'unknown',
+      r.day,r.fetched_at,r.close,r.change_pct,r.volume,r.observations,r.observation_sha256,p.evidence_sha256]));
+ const actions=node('div','');actions.className='scan-controls';
+ actions.setAttribute('aria-label','Open exact retained instrument conditions by cutoff');
+ for(const entry of entries)actions.append(scanButton(entry.page.cutoff_day+' · '+entry.row.state.replaceAll('_',' '),()=>scanTimelineSelect(witness,entry)));
+ d.append(actions);
+ const earlier=node('section','');
+ d.append(scanButton('Include compatible earlier retained windows',()=>scanTimelineIncludePrior(witness,earlier)),earlier);
+ if(!$('labDetail').open)$('labDetail').showModal();
+ return true;
+}
+// Search only exact retained receipts for the active scan and cutoff.
+const SCAN_CATALOG_LOCAL_PAGE=50;
+function scanCatalogCurrent(w){
+ if(!w||w!==scanCatalogOpen||w.ownerEpoch!==epoch||w.anchor!==scanPage)return false;
+ if(w.historical)return w.history===scanHistory&&scanHistoryEpoch===epoch&&w.revision===scanHistoryRev&&
+   w.request===scanHistoryRequest&&w.cursor===scanHistoryCursor&&w.cutoff===scanPage.cutoff_day&&
+   w.start===scanHistoryRangeStart&&w.end===scanHistoryRangeEnd;
+ return scanPageEpoch===epoch&&w.revision===scanRevision&&w.request===scanPageRequest&&w.cursor===scanDatasetCursor;
+}
+function scanCatalogRows(w){
+ const result={entries:[],pages:0,excluded:0,conflictingCursors:0,withheldRows:0,openLinks:0,firstPageRetained:false};
+ if(!scanCatalogCurrent(w))return result;
+ const anchor=w.anchor,expected=anchor.criteria,candidates=[{page:anchor,cursor:w.cursor}];
+ if(w.historical){
+  for(const cached of scanHistoryPrevious.slice(-SCAN_HISTORY_PREVIOUS_LIMIT)){
+   const h=cached.history;
+   if(cached.epoch!==epoch||cached.request!==w.request||cached.start!==w.start||cached.end!==w.end||
+      !h||h.criteria_sha256!==w.history.criteria_sha256||h.range_end!==w.end||!Array.isArray(h.days)){
+    result.excluded++;continue;
+   }
+   const pages=h.days.filter(p=>p.cutoff_day===w.cutoff);
+   if(pages.length!==1){result.excluded++;continue;}
+   candidates.push({page:pages[0],cursor:cached.cursor});
+  }
+ }else for(const cached of scanPreviousPages.slice(-SCAN_PREVIOUS_PAGE_LIMIT)){
+  if(cached.epoch!==epoch||cached.request!==w.request){result.excluded++;continue;}
+  candidates.push({page:cached.page,cursor:cached.cursor});
+ }
+ const byCursor=new Map(),conflicts=new Set();
+ for(const entry of candidates){
+  const p=entry.page,key=entry.cursor;
+  if(!p||p.criteria_sha256!==anchor.criteria_sha256||p.source!==anchor.source||p.timeframe!==anchor.timeframe||
+     p.as_of_cutoff_exclusive!==anchor.as_of_cutoff_exclusive||(p.cutoff_day??null)!==w.cutoff||
+     !scanPageReceiptMatches(p,expected,key,expected.as_of??null)){result.excluded++;continue;}
+  if(conflicts.has(key))continue;
+  const previous=byCursor.get(key);
+  if(previous&&(previous.page.evidence_sha256!==p.evidence_sha256||JSON.stringify(previous.page.items)!==JSON.stringify(p.items))){
+   byCursor.delete(key);conflicts.add(key);continue;
+  }
+  if(!previous)byCursor.set(key,entry);
+ }
+ result.conflictingCursors=conflicts.size;result.pages=byCursor.size;result.firstPageRetained=byCursor.has(null);
+ const rows=[],identities=new Map(),symbols=new Map(),withheld=new Set();
+ for(const [cursor,entry] of byCursor){
+  if(entry.page.next!==null&&!byCursor.has(entry.page.next))result.openLinks++;
+  for(const row of entry.page.items){
+   const selected={page:entry.page,cursor,row},key=row.exchange+':'+row.symbol;
+   if(identities.has(row.instrument_id)){withheld.add(identities.get(row.instrument_id));withheld.add(selected);}
+   if(symbols.has(key)){withheld.add(symbols.get(key));withheld.add(selected);}
+   identities.set(row.instrument_id,selected);symbols.set(key,selected);rows.push(selected);
+  }
+ }
+ result.withheldRows=withheld.size;result.entries=rows.filter(x=>!withheld.has(x));return result;
+}
+function scanCatalogSelect(w,entry){
+ if(!scanCatalogCurrent(w)||!w.displayed?.includes(entry))return false;
+ const fresh=scanCatalogRows(w);
+ if(!fresh.entries.some(x=>x.page===entry.page&&x.row===entry.row&&x.cursor===entry.cursor))return false;
+ scanTimelineReset();return renderScanConditionContent(entry.page,entry.row,'catalog');
+}
+// Explicitly hand one already returned ordinary row to the existing page-scoped
+// Workbench selection. Never save, fetch, export or reinterpret historical data.
+function scanCatalogPrepareWorkbench(w,entry){
+ if(!scanCatalogCurrent(w)||w.historical||!w.displayed?.includes(entry)||entry.page.cutoff_day||
+    !SCAN_RECEIPT_UUID.test(entry.row.instrument_id??'')||!scanDatasetReady()||scanDatasetBusy||scanBusy||scanHistoryBusy)return false;
+ const fresh=scanCatalogRows(w);
+ if(!fresh.entries.some(x=>x.page===entry.page&&x.row===entry.row&&x.cursor===entry.cursor))return false;
+ const id=entry.row.instrument_id,current=entry.page===scanPage&&entry.cursor===scanDatasetCursor;
+ if(current){
+  if(!scanDatasetSelected.has(id)&&scanDatasetSelected.size>=12){
+   if(w.handoffStatus)w.handoffStatus.textContent='Current source page already has 12 selected rows. Clear one before selecting another.';
+   return false;
+  }
+  scanTimelineReset();scanDatasetSelected.add(id);renderScanResults();
+ }else{
+  // A jump is equivalent to using Previous repeatedly. Preserve any unsaved
+  // active-page selection until the user explicitly clears or saves it.
+  if(scanDatasetSelected.size){
+   if(w.handoffStatus)w.handoffStatus.textContent='Current source page has selected rows. Clear or save them before moving to an earlier retained page.';
+   return false;
+  }
+  const matches=scanPreviousPages.map((cached,i)=>({cached,i})).filter(({cached})=>
+   cached.page===entry.page&&cached.cursor===entry.cursor&&cached.request===w.request&&cached.epoch===w.ownerEpoch);
+  if(matches.length!==1)return false;
+  const {cached,i}=matches[0];
+  scanTimelineReset();scanPreviousPages.splice(i);scanRevision++;scanDatasetReset();scanSetPage(cached,true);
+  scanDatasetSelected.add(id);renderScanResults();
+ }
+ $('scanDatasetStatus').textContent=scanDatasetSelected.size+' selected exact row'+(scanDatasetSelected.size===1?'':'s')+' · '+entry.row.symbol+' selected on its retained source page. Click Save selected rows to Workbench to recheck the exact page before saving. No save yet.';
+ return true;
+}
+function scanCatalogFiltered(entries,query,state,sort){
+ const q=query.trim().toUpperCase(),allowed=['all','match','no_match','unknown'];
+ if(!allowed.includes(state)||!['symbol','close','change_pct','volume'].includes(sort))return [];
+ return entries.filter(x=>(state==='all'||x.row.state===state)&&x.row.symbol.includes(q)).sort((a,b)=>{
+  if(sort!=='symbol'){
+   const n=scanNumericDescending(scanNumericKey(a.row[sort]),scanNumericKey(b.row[sort]));if(n)return n;
+  }
+  return a.row.symbol.localeCompare(b.row.symbol)||a.row.instrument_id.localeCompare(b.row.instrument_id);
+ });
+}
+function renderScanCatalogLocal(w,host,query,state,sort,offset){
+ if(!scanCatalogCurrent(w))return false;
+ const r=scanCatalogRows(w),rows=scanCatalogFiltered(r.entries,query,state,sort);
+ const last=Math.max(0,Math.ceil(rows.length/SCAN_CATALOG_LOCAL_PAGE)-1);
+ const page=Math.min(last,Math.max(0,Number.isSafeInteger(offset)?offset:0));
+ w.displayed=rows.slice(page*SCAN_CATALOG_LOCAL_PAGE,(page+1)*SCAN_CATALOG_LOCAL_PAGE);
+ const max=w.historical?(SCAN_HISTORY_PREVIOUS_LIMIT+1)*50:(SCAN_PREVIOUS_PAGE_LIMIT+1)*50;
+ host.replaceChildren(node('p',r.pages+' compatible retained catalog pages · '+r.entries.length+' distinct retained rows · '+rows.length+' matching display filter. Maximum '+max+' cached rows; pages acquired separately (not atomic), not complete universe coverage.'),
+  node('p',r.excluded+' incompatible pages/windows excluded · '+r.conflictingCursors+' conflicting cursors withheld · '+r.withheldRows+' duplicate identity rows withheld · '+r.openLinks+' unresolved next links · starting page '+(r.firstPageRetained?'retained':'not retained')+'.'),
+  node('p',rows.length?'Displaying retained rows '+(page*SCAN_CATALOG_LOCAL_PAGE+1)+'–'+(page*SCAN_CATALOG_LOCAL_PAGE+w.displayed.length)+' of '+rows.length:'No rows in selected retained display filter.'));
+ if(w.displayed.length){
+  labTable(host,['Symbol','State','Close','Change (%)','Volume','Observed day','Source acquired','Observation SHA-256','Source page SHA-256'],
+    w.displayed.map(({page:p,row:x})=>[x.symbol,x.state.replaceAll('_',' '),x.close,x.change_pct,x.volume,x.day,x.fetched_at,x.observation_sha256,p.evidence_sha256]));
+  const actions=node('div','');actions.className='scan-controls';actions.setAttribute('aria-label','Inspect exact retained catalog row conditions');
+  for(const entry of w.displayed){
+   actions.append(scanButton(entry.row.symbol+' · Conditions',()=>scanCatalogSelect(w,entry)));
+   if(!w.historical)actions.append(scanButton(entry.row.symbol+' · Select on source page for Workbench',()=>scanCatalogPrepareWorkbench(w,entry)));
+  }
+  host.append(actions);
+ }
+ const nav=node('div','');nav.className='scan-controls';
+ const prev=scanButton('Previous local retained results',()=>renderScanCatalogLocal(w,host,query,state,sort,page-1)),
+       next=scanButton('Next local retained results',()=>renderScanCatalogLocal(w,host,query,state,sort,page+1));
+ prev.disabled=page===0;next.disabled=page===last;nav.append(prev,next);host.append(nav);return true;
+}
+function renderScanCatalog(page,ownerEpoch){
+ if(!page||page!==scanPage||ownerEpoch!==epoch||!(page.cutoff_day?scanHistoryEpoch===epoch:scanPageEpoch===epoch))return false;
+ const historical=!!page.cutoff_day,request=historical?scanHistoryRequest:scanPageRequest;
+ if(!request)return false;
+ scanTimelineReset();
+ const w={ownerEpoch,anchor:page,historical,history:historical?scanHistory:null,request,
+   revision:historical?scanHistoryRev:scanRevision,cursor:historical?scanHistoryCursor:scanDatasetCursor,
+   start:scanHistoryRangeStart,end:scanHistoryRangeEnd,cutoff:page.cutoff_day??null,displayed:[]};
+ scanCatalogOpen=w;
+ $('labDetailTitle').textContent='Search retained catalog pages'+(w.cutoff?' · cutoff '+w.cutoff:'');
+ const d=$('labDetailBody'),controls=node('div',''),output=node('div','');controls.className='scan-controls';
+ const handoffStatus=node('p','');handoffStatus.setAttribute('role','status');w.handoffStatus=handoffStatus;
+ const query=node('input','');query.value=$('scanSearch').value||'';query.maxLength=40;
+ const state=node('select',''),sort=node('select','');
+ for(const [value,label] of [['all','All states'],['match','Match'],['no_match','No match'],['unknown','Unknown']]){const opt=node('option',label);opt.value=value;state.append(opt);}
+ for(const [value,label] of [['symbol','Symbol'],['close','Close descending'],['change_pct','Change descending'],['volume','Volume descending']]){const opt=node('option',label);opt.value=value;sort.append(opt);}
+ state.value=$('scanState').value||'match';sort.value=$('scanSort').value||'symbol';
+ const refresh=()=>renderScanCatalogLocal(w,output,query.value,state.value,sort.value,0);
+ query.oninput=state.onchange=sort.onchange=refresh;
+ controls.append(scanLabel('Retained symbol search',query),scanLabel('Retained result state',state),scanLabel('Retained result sort',sort));
+ d.replaceChildren(node('p','Only exact already returned pages for this active request and cutoff. Conditions do not switch the active page. No new market query, bulk export or trade action.'),
+  node('p',historical?'Historical source rows are not eligible for this existing Workbench selection flow; no current-page substitute.':'Explicit Workbench selection returns to the same retained source page, preserving existing current-page selections, or requires clearing/saving them before switching earlier pages. Selection only; existing Save control performs the separate exact page recheck.'),
+  controls,handoffStatus,output);
+ refresh();if(!$('labDetail').open)$('labDetail').showModal();return true;
+}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanDatasetRefresh();if(!scanPage)return;
- const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
+ const rows=visibleScanRows(),catalogPage=scanPage,catalogEpoch=epoch;host.append(scanButton('Search retained catalog pages',()=>renderScanCatalog(catalogPage,catalogEpoch)),node('p','Displayed '+rows.length+' of '+scanPage.scanned+' scanned on this catalog page. Filters only change the display, not sealed evidence.'));$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
  const table=node('table',''),head=table.createTHead().insertRow();
  for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
  const body=table.createTBody();for(const r of rows){
   const tr=body.insertRow();
   for(const v of scanColumns.map(k=>scanDisplayedValue(r,k)))tr.insertCell().textContent=v??'Unavailable';
   if(scanPage.cutoff_day)tr.insertCell().textContent=(r.transition?.state||'unknown').replaceAll('_',' ');
-  const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
-   $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
-   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
-   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
-   const patternWindows=r.conditions.flatMap(x=>(x.pattern_windows||[]).map(p=>[x.path.join('.'),p.path.join('.'),p.method,p.requested_observations,p.available_observations,p.first_day,p.last_day,p.candidate_sha256]));
-   if(patternWindows.length)labTable(d,['Condition','Operand','Distance method','Query points','Candidate points','First observed','Last observed','Candidate input SHA-256'],patternWindows);
-   if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
-   if(!$('labDetail').open)$('labDetail').showModal();
-  }));
-  for(const [label,action] of scanRowActions)cell.append(scanButton(label,()=>action(r)));
+  const page=scanPage,ownerEpoch=epoch,cell=tr.insertCell();
+  cell.append(scanButton('Conditions',()=>renderScanConditions(page,r,ownerEpoch)));
+  if(page.cutoff_day)cell.append(scanButton('Instrument cutoff history',()=>renderScanTimeline(page,r,ownerEpoch)));
+  for(const [label,action] of scanRowActions){
+   const displayed=page.cutoff_day?({Instrument:'Instrument (current)',Research:'Research (latest)','Add match to active Lab':'Add historical match to Lab'}[label]??label):label;
+   cell.append(scanButton(displayed,()=>{if(scanRowCurrent(page,r,ownerEpoch))action(r);}));
+  }
   if(scanDatasetReady()&&/^[a-f0-9-]{36}$/.test(r.instrument_id||'')){
    const pin=node('input','');pin.type='checkbox';pin.checked=scanDatasetSelected.has(r.instrument_id);pin.setAttribute('aria-label','Select '+r.symbol+' for Workbench');
    pin.onchange=()=>{if(pin.checked&&scanDatasetSelected.size>=12){pin.checked=false;return;}if(pin.checked)scanDatasetSelected.add(r.instrument_id);else scanDatasetSelected.delete(r.instrument_id);scanDatasetRefresh();};
@@ -336,6 +614,80 @@ function renderScanResults(){
  if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
  const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
 }
+function scanDateKey(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return null;
+ const ms=Date.parse(value+'T00:00:00Z');return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value?ms:null;
+}
+function scanNextDay(value){const ms=scanDateKey(value);return ms===null?null:new Date(ms+86400000).toISOString().slice(0,10);}
+function scanScope(request){
+ try{return request.criteria??JSON.parse(scanSavedCriteria)}catch(_){return null;}
+}
+function scanScopeMatches(criteria,expected,asOf){
+ if(!criteria||!expected||!['NSE','BSE'].includes(criteria.exchange)||criteria.exchange!==expected.exchange||
+    (criteria.timeframe??'daily')!==(expected.timeframe??'daily')||criteria.as_of!==asOf||!criteria.filters||typeof criteria.filters!=='object')return false;
+ const a=criteria.symbols??[],b=expected.symbols??[];
+ return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
+}
+const SCAN_RECEIPT_HASH=/^[a-f0-9]{64}$/,SCAN_RECEIPT_UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function scanPageReceiptMatches(r,expected,after,asOf=expected?.as_of??null){
+ if(!r||r.live!==false||r.execution_eligible!==false||!SCAN_RECEIPT_HASH.test(r.criteria_sha256??'')||
+    !SCAN_RECEIPT_HASH.test(r.evidence_sha256??'')||!scanScopeMatches(r.criteria,expected,asOf)||
+    r.timeframe!==(expected.timeframe??'daily')||r.source!=='stored_yahoo_daily'||
+    scanDateKey(r.as_of_cutoff_exclusive)===null||(asOf!==null&&r.as_of_cutoff_exclusive!==scanNextDay(asOf))||
+    !Array.isArray(r.items)||r.items.length>50||r.scanned!==r.items.length||!r.counts||
+    !Array.isArray(r.missing_catalog_symbols))return false;
+ if(after!==null&&!SCAN_RECEIPT_UUID.test(after))return false;
+ const counts={match:0,no_match:0,unknown:0},symbols=expected.symbols??[],seen=new Set();
+ let previous=after??'';
+ for(const row of r.items){
+  if(!row||!SCAN_RECEIPT_UUID.test(row.instrument_id??'')||row.instrument_id<=previous||
+     !/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(row.symbol??'')||seen.has(row.symbol)||
+     row.exchange!==expected.exchange||(symbols.length&&!symbols.includes(row.symbol))||
+     !Object.hasOwn(counts,row.state)||!SCAN_RECEIPT_HASH.test(row.observation_sha256??'')||
+     !Array.isArray(row.conditions)||!Number.isSafeInteger(row.observations)||row.observations<0||row.observations>131)return false;
+  if(row.day===null){
+   if(row.state!=='unknown'||row.observations!==0||row.fetched_at!==null)return false;
+  }else{
+   if(scanDateKey(row.day)===null||row.day>=r.as_of_cutoff_exclusive||row.observations===0||
+     typeof row.fetched_at!=='string'||!Number.isFinite(Date.parse(row.fetched_at))||
+     (asOf!==null&&Date.parse(row.fetched_at)>=Date.parse(r.as_of_cutoff_exclusive+'T00:00:00+05:30')))return false;
+  }
+  counts[row.state]++;seen.add(row.symbol);previous=row.instrument_id;
+ }
+ if(Object.keys(r.counts).length!==3||Object.keys(counts).some(k=>r.counts[k]!==counts[k]))return false;
+ if(r.next!==null&&(r.items.length!==50||r.next!==previous))return false;
+ const missing=after===null?symbols.filter(x=>!seen.has(x)).sort():[];
+ return JSON.stringify([...r.missing_catalog_symbols].sort())===JSON.stringify(missing);
+}
+function scanHistoryReceiptMatches(r,expected,after,start,end){
+ const first=scanDateKey(start),last=scanDateKey(end);
+ if(first===null||last===null||last<first||!r||r.live!==false||r.execution_eligible!==false||
+   !SCAN_RECEIPT_HASH.test(r.criteria_sha256??'')||!SCAN_RECEIPT_HASH.test(r.evidence_sha256??'')||
+   !scanScopeMatches(r.criteria,expected,expected?.as_of??null)||r.window_start!==start||r.range_end!==end||
+   !Array.isArray(r.days)||r.days.length!==Math.min(7,(last-first)/86400000+1))return false;
+ const finish=new Date(first+(r.days.length-1)*86400000).toISOString().slice(0,10);
+ if(r.window_end!==finish||r.next_start!==(finish<end?scanNextDay(finish):null))return false;
+ let identity=null;
+ for(const [i,page] of r.days.entries()){
+  const date=new Date(first+i*86400000).toISOString().slice(0,10);
+  if(page?.cutoff_day!==date||!scanPageReceiptMatches(page,expected,after,date)||page.next!==r.next||!page.coverage||!page.transition_counts)return false;
+  const ids=JSON.stringify(page.items.map(x=>[x.instrument_id,x.symbol]));
+  if(identity!==null&&identity!==ids)return false;identity=ids;
+  const coverage={observed_on_cutoff:0,older_observation:0,unavailable:0,matched_on_cutoff:0,matched_older:0};
+  const transitions={new_observation_match:0,continuing_match:0,prior_unknown_match:0,older_match:0,no_match:0,unknown:0};
+  for(const row of page.items){
+   if(row.day===null)coverage.unavailable++;
+   else if(row.day===date){coverage.observed_on_cutoff++;if(row.state==='match')coverage.matched_on_cutoff++;}
+   else{coverage.older_observation++;if(row.state==='match')coverage.matched_older++;}
+   const t=row.transition;
+   if(!t||!Object.hasOwn(transitions,t.state)||!Array.isArray(t.prior_conditions)||
+      (row.state==='match'?['no_match','unknown'].includes(t.state):t.state!==row.state))return false;
+   transitions[t.state]++;
+  }
+  if(Object.keys(coverage).some(k=>page.coverage[k]!==coverage[k])||Object.keys(transitions).some(k=>page.transition_counts[k]!==transitions[k]))return false;
+ }
+ return true;
+}
 function scanResetPreviousPages(){scanPreviousPages=[];scanPageEpoch=null;$('scanPrevious').disabled=true;}
 function scanPreviousControls(){
  $('scanPrevious').disabled=scanBusy||scanHistoryBusy||scanPageEpoch!==epoch||!scanDatasetReady()||!scanPreviousPages.length;
@@ -345,7 +697,7 @@ function scanPageEntry(){
  return {page:scanPage,request:scanPageRequest,cursor:scanDatasetCursor,epoch:scanPageEpoch};
 }
 function scanSetPage(entry,retained=false){
- const r=entry.page;scanPage=r;scanPageRequest=entry.request;scanDatasetCursor=entry.cursor;scanPageEpoch=entry.epoch;
+ scanTimelineReset();const r=entry.page;scanPage=r;scanPageRequest=entry.request;scanDatasetCursor=entry.cursor;scanPageEpoch=entry.epoch;
  $('scanStatus').textContent=(retained?'Retained previous page: ':'Page: ')+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
  $('scanNext').disabled=!r.next;renderScanResults();scanPreviousControls();
 }
@@ -368,7 +720,7 @@ async function runScan(after=null){
  try{
   const r=await api('/api/workspace/scans/run',{...request,after});
   if(gen!==epoch||rev!==scanRevision)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
+  if(!scanPageReceiptMatches(r,scanScope(request),after))throw Error('Invalid scan response: incomplete or mismatched receipt');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
   scanSetPage({page:r,request,cursor:after,epoch:gen});
   if(prior){scanPreviousPages.push(prior);if(scanPreviousPages.length>SCAN_PREVIOUS_PAGE_LIMIT)scanPreviousPages.shift();}
@@ -378,15 +730,36 @@ async function runScan(after=null){
  }}
  finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;scanPreviousControls();}}
 }
+// Explicit in-memory handoff only; no report lookup, project mutation or map.
+function scanDatasetCarryCurrent(){
+ const r=scanDatasetCarry;
+ if(!r||r.ownerEpoch!==epoch||!SCAN_RECEIPT_UUID.test(r.report_id??'')||
+    !SCAN_RECEIPT_HASH.test(r.digest??'')||!SCAN_RECEIPT_HASH.test(r.page_sha256??'')||
+    !Number.isSafeInteger(r.selected_rows)||r.selected_rows<1||r.selected_rows>12){scanDatasetCarry=null;return null;}
+ return r;
+}
+function scanDatasetCarryClear(marker){if(marker&&scanDatasetCarry===marker){scanDatasetCarry=null;return true;}return false;}
+function scanDatasetCarryOffer(receipt,ownerEpoch,revision,page,request,offerSerial){
+ if(offerSerial!==scanDatasetOfferSerial||ownerEpoch!==epoch||revision!==scanRevision||page!==scanPage||request!==scanPageRequest||
+    !receipt||receipt.live!==false||receipt.execution_eligible!==false||
+    !SCAN_RECEIPT_UUID.test(receipt.report_id??'')||!SCAN_RECEIPT_HASH.test(receipt.evidence_sha256??'')||
+    !SCAN_RECEIPT_HASH.test(receipt.scan_page_sha256??'')||receipt.scan_page_sha256!==page.evidence_sha256||
+    !Number.isSafeInteger(receipt.selected_rows)||receipt.selected_rows<1||receipt.selected_rows>12)return false;
+ scanDatasetCarry=Object.freeze({ownerEpoch,report_id:receipt.report_id,digest:receipt.evidence_sha256,
+   page_sha256:receipt.scan_page_sha256,selected_rows:receipt.selected_rows});
+ $('scanDatasetStatus').textContent='Exact saved '+receipt.selected_rows+'-row dataset carried to Workbench · SHA-256 '+receipt.evidence_sha256+'. Open a Stock or Portfolio Lab with the selected instruments, then use Load selected scan datasets. No automatic load or mapping.';
+ return true;
+}
 $('scanDatasetSave').onclick=async()=>{
  if(scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size)return;
- const gen=epoch,rev=scanRevision,page=scanPage,request=scanPageRequest,selected=[...scanDatasetSelected],cursor=scanDatasetCursor;
+ const gen=epoch,rev=scanRevision,page=scanPage,request=scanPageRequest,selected=[...scanDatasetSelected],cursor=scanDatasetCursor,offerSerial=++scanDatasetOfferSerial;
  scanDatasetBusy=true;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='Rechecking exact stored scan page before saving…';
  try{const r=await api('/api/workspace/scans/snapshot',{...request,after:cursor,expected_page_sha256:page.evidence_sha256,selected_ids:selected});
   if(gen!==epoch||rev!==scanRevision||scanPage!==page||scanPageRequest!==request)return;
   if(r.live!==false||r.execution_eligible!==false||r.scan_page_sha256!==page.evidence_sha256||r.selected_rows!==selected.length||!/^[a-f0-9]{64}$/.test(r.evidence_sha256||''))throw Error('Scan dataset receipt mismatch');
   const unchanged=selected.length===scanDatasetSelected.size&&selected.every(id=>scanDatasetSelected.has(id));
   if(unchanged)scanDatasetSelected.clear();scanDatasetBusy=false;renderScanResults();$('scanDatasetStatus').textContent='Private selected scan dataset saved · '+r.evidence_sha256+(unchanged?'':' · Current selection has not been saved')+' · Open Workbench in a Lab containing the selected instruments.';
+  if(typeof scanDatasetCarryOffer==='function'&&SCAN_RECEIPT_UUID.test(r.report_id??''))$('scanDatasetStatus').append(scanButton('Carry exact saved dataset to Workbench',()=>scanDatasetCarryOffer(r,gen,rev,page,request,offerSerial)));
  }catch(e){if(gen===epoch&&rev===scanRevision&&scanPage===page){scanDatasetBusy=false;scanDatasetRefresh();$('scanDatasetStatus').textContent=e.message+' · Re-run the scan if its evidence changed.';}}
 };
 $('scanRun').onclick=()=>runScan();$('scanPrevious').onclick=previousScanPage;$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
@@ -399,9 +772,9 @@ $('scanBehaviorDraft').onclick=()=>{
 $('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
 function showScanHistoryDay(){
  const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
- if(!page)return;scanPage=page;$('scanNext').disabled=true;
+ if(!page)return;scanTimelineReset();scanPage=page;$('scanNext').disabled=true;
  const c=page.coverage;
- $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
+ $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.no_match+' no match · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
 }
 // Retain only exact already returned historical windows for this owner/range.
  // A previous action never fetches new data or implies a fresh observation.
@@ -416,7 +789,7 @@ function scanHistoryRetainedEntry(){
     new Date(last).toISOString().slice(0,10)!==r.window_end||r.window_start<scanHistoryRangeStart||r.window_end>scanHistoryRangeEnd||
     last<begin||r.days.length!==(last-begin)/step+1||
     r.days.some((x,i)=>x.cutoff_day!==new Date(begin+i*step).toISOString().slice(0,10)||! /^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))return null;
- return {history:r,request:scanHistoryRequest,day,epoch:scanHistoryEpoch,start:scanHistoryRangeStart,end:scanHistoryRangeEnd,windowStart:scanHistoryWindowStart};
+ return {history:r,request:scanHistoryRequest,day,epoch:scanHistoryEpoch,start:scanHistoryRangeStart,end:scanHistoryRangeEnd,windowStart:scanHistoryWindowStart,cursor:scanHistoryCursor};
 }
 function scanHistoryPreviousAllowed(entry){
  return !!entry&&entry.epoch===epoch&&entry.start===$('scanHistoryStart').value&&entry.end===$('scanHistoryEnd').value&&
@@ -426,7 +799,7 @@ function scanHistoryPreviousControls(){
  $('scanHistoryPrevious').disabled=scanHistoryBusy||scanBusy||!scanHistoryPreviousAllowed(scanHistoryPrevious.at(-1));
 }
 function scanShowHistory(entry,retained=false){
- const r=entry.history;scanHistory=r;scanHistoryRequest=entry.request;scanHistoryEpoch=entry.epoch;scanHistoryRangeStart=entry.start;scanHistoryRangeEnd=entry.end;scanHistoryWindowStart=entry.windowStart;
+ scanTimelineReset();const r=entry.history;scanHistory=r;scanHistoryRequest=entry.request;scanHistoryEpoch=entry.epoch;scanHistoryRangeStart=entry.start;scanHistoryRangeEnd=entry.end;scanHistoryWindowStart=entry.windowStart;scanHistoryCursor=entry.cursor??null;
  $('scanHistoryEvidence').disabled=false;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();
  for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
@@ -453,14 +826,14 @@ async function runScanHistory(after=null,windowStart=null){
  const rangeStart=$('scanHistoryStart').value,prior=continuing?scanHistoryRetainedEntry():null;
  if(!continuing)scanHistoryResetPrevious();
  if(prior){scanHistoryPrevious.push(prior);if(scanHistoryPrevious.length>SCAN_HISTORY_PREVIOUS_LIMIT)scanHistoryPrevious.shift();}
- const gen=epoch,rev=++scanHistoryRev;scanDatasetReset();scanResetPreviousPages();scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanStatus').textContent='';$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ scanTimelineReset();const gen=epoch,rev=++scanHistoryRev;scanDatasetReset();scanResetPreviousPages();scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanStatus').textContent='';$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryPrevious').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
   const r=await api('/api/workspace/scans/history',{...request,after,start,end});
   if(gen!==epoch||rev!==scanHistoryRev||rangeStart!==$('scanHistoryStart').value||end!==$('scanHistoryEnd').value)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
+  if(!scanHistoryReceiptMatches(r,scanScope(request),after,start,end))throw Error('Invalid scan history: incomplete or mismatched receipt');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
-  scanShowHistory({history:r,request,day:null,epoch:gen,start:rangeStart,end,windowStart:start});
+  scanShowHistory({history:r,request,day:null,epoch:gen,start:rangeStart,end,windowStart:start,cursor:after});
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;scanHistoryPreviousControls();}}
 }
@@ -613,7 +986,7 @@ function movementDetail(m,component){
  node('p','Source acquisition: '+(m.fetched_at||'Unavailable')),node('p',m.method));
  if(!$('labDetail').open)$('labDetail').showModal();
 }
-$('labDetailClose').onclick=()=>$('labDetail').close();
+$('labDetailClose').onclick=()=>{scanTimelineOpen=null;scanCatalogOpen=null;$('labDetail').close();};
 function renderDNAValidation(host,d){
  const v=d?.validation;if(!v)return;
  host.append(node('p','Chronological holdouts: '+v.samples+' · pattern MAE (pp) '+(v.mae_pp??'Unavailable')+' · prior-mean MAE (pp) '+(v.baseline_mae_pp??'Unavailable')),node('p',v.method));

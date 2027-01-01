@@ -132,7 +132,190 @@ function retainedBacktestSources(r){
  if(r.archive_source==='private_legacy')return {spot:'Personal Upstox stored index',options:'Personal legacy archived options'};
  return unknown;
 }
-function savedBacktestPanel(s,row){
+// Present only fields retained in the immutable completed report. Validation
+// does not rebuild analytics, infer absent observations or run a calculation.
+function retainedBacktestAnalytics(result){
+ const panel=node('section','');panel.append(node('h4','Recorded Backtest analytics'),
+  node('p','These are retained model results only. Missing or inconsistent evidence is unavailable, not zero. No backtest rerun.'));
+ const finite=v=>typeof v==='number'&&Number.isFinite(v);
+ const count=v=>Number.isSafeInteger(v)&&v>=0;
+ const iso=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const year=v=>typeof v==='string'&&/^[1-9]\d{3}$/.test(v);
+ const month=v=>typeof v==='string'&&/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v);
+ const shown=v=>finite(v)?String(v):'Unavailable';
+ const unavailable=(host,what)=>host.append(node('p',what+' unavailable in this retained report.'));
+ const adv=result.an?.adv,tradeCount=result.trades.length;
+ function detail(title,render){
+  const host=node('details','');host.append(node('summary',title));let mounted=false;
+  host.ontoggle=()=>{if(host.open&&!mounted){mounted=true;render(host);}};
+  panel.append(host);
+ }
+ function period(host,key,label,valid,cap){
+  const rows=result[key],seen=new Set();
+  if(!Array.isArray(rows)||rows.length>cap||!rows.every((r,i)=>{
+     if(!r||!valid(r.k)||seen.has(r.k)||(i>0&&rows[i-1]?.k>=r.k)||!count(r.n)||r.n===0||!finite(r.net))return false;
+     seen.add(r.k);return true;
+  })||rows.reduce((total,r)=>total+r.n,0)!==tradeCount){unavailable(host,label);return;}
+  if(!rows.length){host.append(node('p','No recorded traded '+label.toLowerCase()+'.'));return;}
+  savedBacktestTable(host,label+' retained results',['Period','Trades','Gross ₹','Costs ₹','Net ₹'],
+   rows.map(r=>[r.k,String(r.n),shown(r.gross),shown(r.costs),shown(r.net)]));
+ }
+ detail('Recorded monthly / yearly P&L',host=>{
+  host.append(node('p','Observed traded periods only; absent periods are not zero-filled.'));
+  period(host,'monthly','Months',month,1200);period(host,'yearly','Years',year,100);
+ });
+ // SVG coordinates are presentation geometry of the retained points, not a
+ // numerical replay. Separate null runs; no interpolated or inserted data.
+ function lines(host,title,dates,series){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 640 160');svg.setAttribute('width','100%');
+  svg.setAttribute('height','160');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
+  const values=series.flatMap(s=>s.values.filter(finite));
+  if(!values.length)return;
+  const lo=Math.min(...values),hi=Math.max(...values),scale=Math.max(Math.abs(lo),Math.abs(hi),1);
+  const span=hi/scale-lo/scale,start=Date.parse(dates[0]+'T00:00:00Z'),end=Date.parse(dates.at(-1)+'T00:00:00Z');
+  const x=d=>end===start?320:20+600*(Date.parse(d+'T00:00:00Z')-start)/(end-start);
+  const y=v=>span===0?80:140-120*(v/scale-lo/scale)/span;
+  for(const set of series){
+   let points=[];
+   const draw=()=>{
+    if(!points.length)return;
+    const shape=document.createElementNS(ns,points.length===1?'circle':'polyline');
+    if(points.length===1){shape.setAttribute('cx',String(points[0][0]));shape.setAttribute('cy',String(points[0][1]));shape.setAttribute('r','3');shape.setAttribute('fill',set.color);}
+    else{shape.setAttribute('points',points.map(p=>p.join(',')).join(' '));shape.setAttribute('fill','none');shape.setAttribute('stroke',set.color);shape.setAttribute('stroke-width','2');shape.setAttribute('vector-effect','non-scaling-stroke');}
+    svg.append(shape);points=[];
+   };
+   set.values.forEach((v,i)=>{if(finite(v))points.push([x(dates[i]),y(v)]);else draw();});draw();
+  }
+  host.append(node('h5',title),svg,node('p',dates[0]+' → '+dates.at(-1)+' · retained range ₹'+shown(lo)+' to ₹'+shown(hi)));
+ }
+ const sync=adv?.sync;
+ const validSync=Array.isArray(sync?.dates)&&sync.dates.length>0&&sync.dates.length<=1002&&
+  sync.dates.every((d,i)=>iso(d)&&(!i||sync.dates[i-1]<d))&&Array.isArray(sync.eq)&&Array.isArray(sync.dd)&&
+  sync.eq.length===sync.dates.length&&sync.dd.length===sync.dates.length&&
+  sync.eq.every(finite)&&sync.dd.every(v=>finite(v)&&v<=0);
+ detail('Recorded equity / drawdown chart',host=>{
+  if(!validSync){unavailable(host,'Sampled equity and drawdown');return;}
+  const basis=adv?.sample_scope,knownBasis=basis?.equity_basis==='daily_net_model_pnl'&&
+    count(basis.eligible_days)&&basis.eligible_days>=sync.dates.length&&count(basis.traded_days)&&
+    count(basis.zero_trade_days)&&basis.traded_days+basis.zero_trade_days===basis.eligible_days&&basis.exchange_calendar_certified===false;
+  host.append(node('p',knownBasis?'Daily net model P/L · '+basis.eligible_days+' eligible observed days; exchange coverage not certified. Retained sampled points only.':
+    'Retained sampled points; exact observation basis unavailable. No complete calendar or live performance claim.'));
+  const spotValid=Array.isArray(sync.spot)&&sync.spot.length===sync.dates.length&&sync.spot.every(v=>v===null||finite(v))&&count(sync.benchmark_observed)&&
+    (!knownBasis||sync.benchmark_observed<=basis.eligible_days)&&sync.benchmark_observed>=sync.spot.filter(finite).length&&
+    (sync.benchmark_observed===0?sync.benchmark_base_date===null:iso(sync.benchmark_base_date)&&
+      sync.benchmark_base_date>=sync.dates[0]&&sync.benchmark_base_date<=sync.dates.at(-1)&&
+      sync.spot.every((v,i)=>v===null||sync.dates[i]>=sync.benchmark_base_date));
+  const spot=spotValid?sync.spot:null,reference=spot?.some(finite)===true;
+  const sets=[{values:sync.eq,color:'#36d6a0'}];
+  if(reference){sets.push({values:spot,color:'#9fb7ff'});host.append(node('p','Green: modeled equity · Blue: retained spot benchmark reference. Benchmark base '+sync.benchmark_base_date+'; '+sync.benchmark_observed+' observed source dates before sampling. Gaps remain gaps.'));}
+  else host.append(node('p','Recorded spot benchmark unavailable; no substitute.'));
+  lines(host,'Recorded cumulative model P&L (₹)',sync.dates,sets);
+  lines(host,'Recorded drawdown (₹)',sync.dates,[{values:sync.dd,color:'#f6c758'}]);
+  savedBacktestTable(host,'Retained sampled equity and drawdown',['Observed date','Equity ₹','Drawdown ₹','Spot benchmark ₹'],
+   sync.dates.map((d,i)=>[d,shown(sync.eq[i]),shown(sync.dd[i]),spot?shown(spot[i]):'Unavailable']));
+ });
+ detail('Recorded per-trade cumulative P/L',host=>{
+  const equity=result.equity;
+  if(!Array.isArray(equity)||equity.length!==tradeCount||!equity.every(finite)){unavailable(host,'Per-trade cumulative P/L');return;}
+  if(!equity.length){host.append(node('p','No recorded simulated trade points.'));return;}
+  const rows=node('div',''),pager=node('div','');host.append(node('p','Cumulative values stored with each modeled trade, not recalculated from browser totals.'),rows,pager);
+  let offset=0;
+  const paint=()=>{
+   rows.replaceChildren();pager.replaceChildren();
+   const points=equity.slice(offset,offset+25);
+   savedBacktestTable(rows,'Retained per-trade cumulative P/L',['Trade','Recorded date','Cumulative P/L ₹'],
+    points.map((v,i)=>[String(offset+i+1),iso(result.trades[offset+i]?.date)?result.trades[offset+i].date:'Unavailable',shown(v)]));
+   pager.append(node('span',(offset+1)+'–'+(offset+points.length)+' / '+equity.length));
+   for(const [label,delta] of [['Previous equity rows',-25],['Next equity rows',25]]){
+    const button=node('button',label);button.type='button';button.disabled=offset+delta<0||offset+delta>=equity.length;
+    button.onclick=()=>{if(button.disabled||!pager.contains(button))return;offset+=delta;paint();};pager.append(button);
+   }
+  };paint();
+ });
+ detail('Recorded drawdown episodes',host=>{
+  const rows=adv?.top_dd;
+  if(!Array.isArray(rows)||rows.length>5||rows.some(r=>!r||!iso(r.from)||!iso(r.trough)||r.from>r.trough||
+     !(Object.hasOwn(r,'to')&&(r.to===null||iso(r.to)&&r.to>=r.trough))||!finite(r.dd)||r.dd>=0||!count(r.days)||r.days===0)){
+    unavailable(host,'Drawdown episodes');return;
+  }
+  if(!rows.length){host.append(node('p','No drawdown episode recorded in this retained report.'));return;}
+  savedBacktestTable(host,'Retained top drawdown episodes',['From','Trough','Recovered','Drawdown ₹','Observed days'],
+   rows.map(r=>[r.from,r.trough,r.to===null?'Not recovered in retained window':r.to,shown(r.dd),String(r.days)]));
+ });
+ detail('Recorded time / month P&L buckets',host=>{
+  host.append(node('p','Recorded heatmap buckets only. Unobserved combinations are not filled.'));
+  const down={'সোম':'Mon','মঙ্গল':'Tue','বুধ':'Wed','বৃহ':'Thu','শুক্র':'Fri','শনি':'Sat','রবি':'Sun'};
+  const slot=adv?.heat_slot,seen=new Set(),slotOK=Array.isArray(slot)&&slot.length<=336&&slot.every(r=>{
+   if(!r||typeof r.dow!=='string'||!Object.hasOwn(down,r.dow)||typeof r.slot!=='string'||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(r.slot)||!finite(r.net))return false;
+   const k=r.dow+' '+r.slot;if(seen.has(k))return false;seen.add(k);return true;
+  });
+  if(slotOK&&slot.length)savedBacktestTable(host,'Retained entry time P&L buckets',['Weekday','Entry slot','Net ₹'],slot.map(r=>[down[r.dow],r.slot,shown(r.net)]));
+  else if(slotOK)host.append(node('p','No recorded entry-time buckets.'));
+  else unavailable(host,'Entry-time buckets');
+  const months=adv?.heat_month,keys=new Set(),monthOK=Array.isArray(months)&&months.length<=1200&&months.every(r=>{
+   if(!r||!year(r.y)||!Number.isInteger(r.m)||r.m<1||r.m>12||!finite(r.net))return false;
+   const k=r.y+'-'+r.m;if(keys.has(k))return false;keys.add(k);return true;
+  });
+  if(monthOK&&months.length)savedBacktestTable(host,'Retained monthly P&L buckets',['Year','Month','Net ₹'],months.map(r=>[r.y,String(r.m),shown(r.net)]));
+  else if(monthOK)host.append(node('p','No recorded monthly P&L buckets.'));
+  else unavailable(host,'Monthly P&L buckets');
+ });
+ return panel;
+}
+// Compare user-selected retained completed reports only. Copy primitive
+// evidence, not mutable report objects, and never calculate missing metrics.
+function retainedBacktestCompareSummary(r){
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+ const hash=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)?v:null;
+ const finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+ const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const range=(a,b)=>day(a)&&day(b)&&a<=b?a+' → '+b:null;
+ if(!r||!uuid(r.run_id)||typeof r.strategy_id!=='string'||!r.strategy_id||!hash(r.snapshot_hash)||
+    typeof r.instrument!=='string'||!r.instrument||r.backtest_performed!==true||
+    r.execution_eligible!==false||r.live_orders_enabled!==false||!Array.isArray(r.result?.trades))return null;
+ const a=r.result.stats?.all,meta=r.result.meta,dataset=r.dataset,scope=dataset?.scope,receipt=r.result.report;
+ const n=count(a?.n)===r.result.trades.length?count(a.n):null;
+ const wins=count(a?.wins),losses=count(a?.losses),flat=count(a?.flat);
+ const outcomes=n!==null&&wins!==null&&losses!==null&&flat!==null&&wins+losses+flat===n?
+   String(wins)+' / '+String(losses)+' / '+String(flat):null;
+ const source=retainedBacktestSources(r);
+ return Object.freeze({
+  run:r.run_id,strategy:r.strategy_id,revision:r.snapshot_hash,instrument:r.instrument,
+  archiveSource:source.spot!=='Unavailable'&&source.options!=='Unavailable'?
+   source.spot+' · '+source.options:null,
+  archiveWindow:scope?.instrument===r.instrument?range(scope.first,scope.last):null,
+  observedWindow:range(meta?.from,meta?.to),observedSessions:count(meta?.days),
+  sourceHash:hash(dataset?.dataset_sha256),modelArchiveHash:hash(receipt?.archive?.dataset_sha256),
+  modelSettingsHash:hash(receipt?.settings_sha256),
+  trades:n,outcomes,gross:finite(a?.gross),costs:finite(a?.costs),net:finite(a?.net),
+  drawdown:finite(a?.dd),drawdownBasis:a?.drawdown_basis==='trade_list_cumulative_pnl'?'Trade-list cumulative P/L':null
+ });
+}
+function renderRetainedBacktestComparison(host,pinned,current,crossRevision=false){
+ if(!pinned||!current||pinned.run===current.run)return false;
+ const sameRevision=pinned.strategy===current.strategy&&pinned.revision===current.revision&&pinned.instrument===current.instrument;
+ if(crossRevision?sameRevision:!sameRevision)return false;
+ const scopeFields=['archiveSource','archiveWindow','observedWindow','observedSessions','sourceHash','modelArchiveHash','modelSettingsHash','drawdownBasis'];
+ const different=pinned.instrument!==current.instrument||scopeFields.some(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]!==current[k]);
+ const matching=scopeFields.every(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]===current[k]);
+ host.append(node('h5',crossRevision?'Recorded cross-revision comparison':'Recorded completed reports comparison'),
+  node('p',different?'Recorded scope differs across the retained fields.':matching?'Recorded scope matches across the retained fields.':'Recorded scope unknown: one or more required fields were not retained.'),
+  node('p',crossRevision?'Different saved revisions, side-by-side retained observations only. No normalization, combined portfolio P/L, ranking or live recommendation.':'Side-by-side retained observations for this saved revision only. No normalization, combined portfolio P/L, ranking or live recommendation.'));
+ const shown=v=>v===null?'Unavailable':String(v);
+ const fields=[['Run ID','run'],...(crossRevision?[['Strategy name','strategyName'],['Strategy ID','strategy']]:[]),['Saved revision hash','revision'],['Instrument','instrument'],
+  ['Archive source','archiveSource'],['Archive requested window','archiveWindow'],['Modeled observation window','observedWindow'],
+  ['Observed modeled sessions','observedSessions'],['Source dataset receipt hash','sourceHash'],
+  ['Model archive hash','modelArchiveHash'],['Model settings hash','modelSettingsHash'],
+  ['Trades','trades'],['Winning / losing / flat trades','outcomes'],['Gross ₹','gross'],['Costs ₹','costs'],
+  ['Net ₹','net'],['Recorded drawdown ₹','drawdown'],['Recorded drawdown basis','drawdownBasis']];
+ savedBacktestTable(host,crossRevision?'Retained cross-revision completed reports comparison':'Retained completed reports comparison',['Field','Pinned report','Current report'],
+  fields.map(([label,k])=>[label,shown(pinned[k]),shown(current[k])]));
+ return true;
+}
+function savedBacktestPanel(s,row,crossSession=null){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
  const cutoffLabel=node('label','Archive cutoff (optional)'),cutoff=node('input','');
@@ -170,6 +353,28 @@ function savedBacktestPanel(s,row){
    Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
  const checkedArchiveSpan=r=>isoArchiveDay(r.checked_first)&&isoArchiveDay(r.checked_last)&&r.checked_first<=r.checked_last?
    ' Checked archive window: '+r.checked_first+' → '+r.checked_last+'.':'';
+ // Current receipts include the exact newest-first eligible suffix. An old
+ // receipt may omit it, but an explicitly inconsistent list is never usable.
+ const coveredDateMap=(r,planned)=>{
+  if(!Object.hasOwn(r,'covered_dates'))return {state:'unavailable'};
+  const dates=r.covered_dates;
+  if(!Array.isArray(dates)||dates.length!==r.max_days||dates[0]!==r.through_date||
+     !dates.every((d,i)=>isoArchiveDay(d)&&(!i||dates[i-1]>d)))return {state:'invalid'};
+  const checked=Object.hasOwn(r,'checked_first')||Object.hasOwn(r,'checked_last');
+  if(checked&&(!isoArchiveDay(r.checked_first)||!isoArchiveDay(r.checked_last)||r.checked_first>r.checked_last||
+     dates.some(d=>d<r.checked_first||d>r.checked_last)))return {state:'invalid'};
+  if(planned.archive_end&&(!isoArchiveDay(planned.archive_end)||dates[0]>planned.archive_end||
+     checked&&r.checked_last>planned.archive_end))return {state:'invalid'};
+  return {state:'verified',dates:dates.slice(),checked:checked?[r.checked_first,r.checked_last]:null};
+ };
+ const datePreview=node('div',''),dateSelection=node('p',''),dateNote=node('p',''),dateDetails=node('details','');
+ datePreview.hidden=true;dateSelection.setAttribute('role','status');datePreview.append(dateNote,dateSelection,dateDetails);
+ let eligibleDateMap=null;
+ const clearDatePreview=()=>{
+  eligibleDateMap=null;datePreview.hidden=true;dateNote.textContent='';dateSelection.textContent='';
+  dateDetails.replaceChildren();dateDetails.open=false;dateDetails.hidden=true;
+ };
+
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  const selected=()=>({...identity,archive_source:archive.value,...(cutoff.value?{archive_end:cutoff.value}:{})});
  let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value,coveragePending=null;
@@ -177,18 +382,76 @@ function savedBacktestPanel(s,row){
  // stored-report read must not replace a newer report or explicit run.
  let historySeq=0,reportSeq=0;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
+ let pinned=null,visibleComparison=null;
+ const pinStatus=node('p','No completed report pinned for comparison.');
+ pinStatus.setAttribute('role','status');
+ const clearPin=node('button','Clear pinned Backtest report');clearPin.type='button';clearPin.disabled=true;
+ const resetPin=()=>{
+  pinned=null;pinStatus.textContent='No completed report pinned for comparison.';clearPin.disabled=true;
+  if(visibleComparison)visibleComparison.replaceChildren();
+ };
+ const checkPin=()=>{
+  if(pinned&&(pinned.epoch!==epoch||!attached()||!panel.open))resetPin();
+  return pinned;
+ };
+ clearPin.onclick=()=>{if(attached()&&panel.open)resetPin();};
+ // Cross-revision pinning is provided only by the authenticated Quant
+ // Results host. Standalone Desk retains its original panel-local pin.
+ let visibleCrossComparison=null,crossSummary=null;
+ const crossStatus=crossSession?node('p','No cross-revision report pinned.'):null;
+ const clearCross=crossSession?node('button','Clear cross-revision Backtest pin'):null;
+ if(crossStatus)crossStatus.setAttribute('role','status');
+ if(clearCross){clearCross.type='button';clearCross.disabled=true;}
+ const refreshCrossComparison=()=>{
+  if(!crossSession)return;
+  if(visibleCrossComparison)visibleCrossComparison.replaceChildren();
+  const prior=crossSession.read(panel);
+  if(!prior){
+   crossStatus.textContent='No cross-revision report pinned.';clearCross.disabled=true;return;
+  }
+  crossStatus.textContent='Cross-revision pin: '+(prior.strategyName??'Unavailable')+' · run '+prior.run;
+  clearCross.disabled=false;
+  if(!visibleCrossComparison||!crossSummary)return;
+  const current=crossSession.describe(panel,crossSummary);
+  if(!current)return;
+  if(prior.strategy===current.strategy&&prior.revision===current.revision&&prior.instrument===current.instrument){
+   visibleCrossComparison.append(node('p','Cross-revision baseline pinned. Choose another saved revision, then open a completed report.'));return;
+  }
+  renderRetainedBacktestComparison(visibleCrossComparison,prior,current,true);
+ };
+ if(clearCross)clearCross.onclick=()=>{crossSession.clear(panel);refreshCrossComparison();};
+
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
+ const renderDatePreview=()=>{
+  if(!verified()||!eligibleDateMap){datePreview.hidden=true;return;}
+  datePreview.hidden=false;
+  if(eligibleDateMap.state!=='verified'){
+   dateNote.textContent='Exact eligible session dates unavailable in this receipt; the server still requires the verified count and archive token.';
+   dateSelection.textContent='Selected exact date window unavailable.';
+   dateDetails.hidden=true;dateDetails.replaceChildren();return;
+  }
+  const dates=eligibleDateMap.dates,n=Number(days.value),selected=usable()?n:0;
+  dateNote.textContent=(eligibleDateMap.checked?'Checked archive window: '+eligibleDateMap.checked[0]+' → '+eligibleDateMap.checked[1]+'. ':
+    'Checked archive window unavailable in this receipt. ')+'Only listed sessions are verified; other dates are not classified as missing or closed.';
+  dateSelection.textContent=selected?'Selected archive date window: '+dates[selected-1]+' → '+dates[0]+' · '+selected+' listed session'+(selected===1?'':'s')+' (IST).':
+    'Choose a valid trading-day count to preview the exact date window.';
+  const list=node('ol','');
+  dates.forEach((d,i)=>list.append(node('li',d+(i<selected?' · Selected':''))));
+  dateDetails.replaceChildren(node('summary','Exact eligible sessions ('+dates.length+') · newest first'),list);
+  dateDetails.hidden=false;
+ };
+
  const clearResult=()=>{
-  reportSeq++;output.replaceChildren();
+  checkPin();reportSeq++;visibleComparison=null;visibleCrossComparison=null;crossSummary=null;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
   if(days.value!==lastDuration){
    lastDuration=days.value;durationRevision++;clearResult();
   }
-  run.disabled=busy||!usable();
+  run.disabled=busy||!usable();renderDatePreview();
  };
  let pendingRun=null;
  function renderReport(r){
@@ -204,6 +467,43 @@ function savedBacktestPanel(s,row){
     node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
    if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   output.append(retainedBacktestAnalytics(r.result));
+   const compare=retainedBacktestCompareSummary(r),compareHost=node('div','');
+   const selectionEpoch=epoch,selectionSerial=reportSeq;
+   visibleComparison=compareHost;
+   const selectedNow=()=>selectionEpoch===epoch&&selectionSerial===reportSeq&&attached()&&panel.open&&output.contains(compareHost);
+   const refreshComparison=()=>{
+    compareHost.replaceChildren();
+    const prior=checkPin();
+    if(!prior||!compare)return;
+    if(prior.summary.run===compare.run){compareHost.append(node('p','Pinned current completed report. Open another saved report for comparison.'));return;}
+    if(!renderRetainedBacktestComparison(compareHost,prior.summary,compare))compareHost.append(node('p','Pinned comparison is unavailable for this exact saved revision.'));
+   };
+   if(compare){
+    const pinButton=node('button','Pin this completed report for comparison');pinButton.type='button';
+    pinButton.onclick=()=>{
+     checkPin();if(!selectedNow()||!output.contains(pinButton))return;
+     pinned={epoch:selectionEpoch,summary:compare};
+     pinStatus.textContent='Pinned completed run '+compare.run+' · this saved revision only.';clearPin.disabled=false;
+     refreshComparison();
+    };
+    output.append(pinButton);
+   }else output.append(node('p','Completed report identity unavailable for comparison.'));
+   output.append(compareHost);refreshComparison();
+   if(crossSession){
+    crossSummary=compare;visibleCrossComparison=node('div','');
+    if(compare&&crossSession.describe(panel,compare)){
+     const crossButton=node('button','Pin for cross-revision comparison');crossButton.type='button';
+     crossButton.onclick=()=>{
+      refreshCrossComparison();
+      if(!selectedNow()||!output.contains(crossButton))return;
+      if(crossSession.pin(panel,compare))refreshCrossComparison();
+     };
+     output.append(crossButton);
+    }
+    output.append(visibleCrossComparison);
+    crossSession.attach(panel,refreshCrossComparison);refreshCrossComparison();
+   }
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
@@ -301,17 +601,38 @@ function savedBacktestPanel(s,row){
  }
  const history=node('div',''),showHistory=node('button','Saved completed backtest reports');
  showHistory.type='button';history.append(showHistory);
- const historyList=node('div','');history.append(historyList);
- showHistory.onclick=async()=>{
-  const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
-  try{
-   const result=await api('/api/workspace/backtest/reports',identity);
-   if(gen!==epoch||seq!==historySeq||!attached())return;
-   historyList.replaceChildren();
-   if(!Array.isArray(result.items))throw Error('Invalid report list');
-   if(!result.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
-   for(const item of result.items){
-    const open=node('button',item.created_at+' · Net ₹'+(item.stats?.net??'Unavailable')+' · '+item.run_id);open.type='button';
+ const historyList=node('div','');history.append(historyList,pinStatus,clearPin);
+ if(crossSession)history.append(crossStatus,clearCross);
+ const historyFilters=node('details','');historyFilters.hidden=true;historyFilters.append(node('summary','Filter loaded completed reports'));
+ const historyInput=(text,type)=>{
+  const wrap=node('label',text),entry=node('input','');entry.type=type;entry.setAttribute('aria-label',text);wrap.append(entry);historyFilters.append(wrap);return entry;
+ };
+ const historyFrom=historyInput('Recorded window from','date'),historyTo=historyInput('Recorded window through','date'),
+       historyDays=historyInput('Observed sessions (exact)','number'),historyRun=historyInput('Run ID contains (literal)','search');
+ historyDays.min='0';historyDays.step='1';historyDays.inputMode='numeric';historyRun.maxLength=128;
+ const historyFilterStatus=node('p','');historyFilterStatus.setAttribute('role','status');
+ const clearHistoryFilters=node('button','Clear loaded history filters');clearHistoryFilters.type='button';
+ historyFilters.append(clearHistoryFilters,historyFilterStatus);history.append(historyFilters);
+ let loadedHistory=null;
+ const paintHistory=()=>{
+  if(!loadedHistory||!attached()||loadedHistory.epoch!==epoch||loadedHistory.seq!==historySeq)return;
+  historyList.replaceChildren();
+  const f=historyFrom.value,t=historyTo.value,count=historyDays.value,q=historyRun.value;
+  const invalid=[historyFrom,historyTo,historyDays,historyRun].some(x=>!x.validity.valid)||
+    f&&!isoArchiveDay(f)||t&&!isoArchiveDay(t)||f&&t&&f>t||
+    count!==''&&(!/^\d+$/.test(count)||!Number.isSafeInteger(Number(count)))||q.length>128;
+  if(invalid){historyFilterStatus.textContent='Choose valid history filters; no reports selected.';return;}
+  const filtered=f||t||count!==''||q;
+  const visible=loadedHistory.items.filter(item=>
+   (!(f||t)||item.from!==null&&item.to!==null&&(!f||item.to>=f)&&(!t||item.from<=t))&&
+   (count===''||item.days!==null&&item.days===Number(count))&&(!q||item.run_id.includes(q)));
+  historyFilterStatus.textContent='Showing '+visible.length+' of '+loadedHistory.items.length+' loaded completed reports. Recorded date filters match overlapping windows; unknown filtered fields are excluded. No archive coverage inferred.';
+  if(!loadedHistory.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
+  else if(filtered&&!visible.length)historyList.append(node('p','No loaded completed reports match these filters.'));
+  for(const item of visible){
+    const open=node('button',item.created_at+' · Net ₹'+(item.net??'Unavailable')+' · '+item.run_id);open.type='button';
+    const metadata=node('p','Recorded window '+(item.from!==null?item.from+' → '+item.to:'Unavailable')+
+      ' · Observed sessions '+(item.days??'Unavailable'));
     open.onclick=async()=>{
      if(!attached()||!historyList.contains(open)||open.disabled)return;
      clearResult();const g=epoch,request=reportSeq;open.disabled=true;
@@ -325,16 +646,40 @@ function savedBacktestPanel(s,row){
      }catch(e){if(current()){clearResult();output.textContent='Saved report unavailable: '+e.message;}}
      finally{open.disabled=false;}
     };
-    historyList.append(open);
-   }
-   if(result.truncated)historyList.append(node('p','Showing latest 100 results.'));
-  }catch(e){if(gen===epoch&&seq===historySeq&&attached())historyList.textContent=e.message;}
+    historyList.append(open,metadata);
+  }
+  if(loadedHistory.truncated)historyList.append(node('p','Showing latest 100 results.'));
+ };
+ for(const input of [historyFrom,historyTo,historyDays,historyRun])input.oninput=paintHistory;
+ clearHistoryFilters.onclick=()=>{
+  if(!loadedHistory||!attached())return;
+  for(const input of [historyFrom,historyTo,historyDays,historyRun])input.value='';
+  paintHistory();
+ };
+ showHistory.onclick=async()=>{
+  if(!attached())return;
+  checkPin();const gen=epoch,seq=++historySeq;loadedHistory=null;historyFilters.hidden=true;historyList.replaceChildren(node('p','Reading saved reports…'));
+  try{
+   const result=await api('/api/workspace/backtest/reports',identity);
+   if(gen!==epoch||seq!==historySeq||!attached())return;
+   if(!Array.isArray(result.items)||result.items.length>100)throw Error('Invalid report list');
+   const seen=new Set(),items=result.items.map(item=>{
+    if(!item||typeof item.run_id!=='string'||!item.run_id||seen.has(item.run_id))throw Error('Invalid report list');
+    seen.add(item.run_id);
+    const meta=item.meta,windowOK=isoArchiveDay(meta?.from)&&isoArchiveDay(meta?.to)&&meta.from<=meta.to;
+    return Object.freeze({run_id:item.run_id,created_at:typeof item.created_at==='string'?item.created_at:'Unavailable',
+     net:typeof item.stats?.net==='number'&&Number.isFinite(item.stats.net)?item.stats.net:null,
+     from:windowOK?meta.from:null,to:windowOK?meta.to:null,
+     days:Number.isSafeInteger(meta?.days)&&meta.days>=0?meta.days:null});
+   });
+   loadedHistory={epoch:gen,seq,items,truncated:result.truncated===true};historyFilters.hidden=false;paintHistory();
+  }catch(e){if(gen===epoch&&seq===historySeq&&attached()){loadedHistory=null;historyFilters.hidden=true;historyList.textContent=e.message;}}
  };
  async function check(){
   const planned=selected(),key=JSON.stringify(planned);
   if(coveragePending?.key===key)return; // opening the same panel cannot duplicate an in-flight proof
   const gen=epoch,req=++token;const pending={key};coveragePending=pending;
-  availability=null;days.disabled=true;run.disabled=true;retry.disabled=true;
+  availability=null;days.disabled=true;run.disabled=true;retry.disabled=true;clearDatePreview();
   coverageLine.textContent='Checking stored trading sessions…';
   try{
    const r=await api('/api/workspace/backtest/coverage',planned);
@@ -342,33 +687,38 @@ function savedBacktestPanel(s,row){
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       (r.archive_end??'')!==(planned.archive_end??'')||r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid archive coverage response');
    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
-      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
+      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!isoArchiveDay(r.through_date)){
     coverageLine.textContent='Available trading days: unavailable. '+archiveReason(r.reason,
       'The stored archive could not verify this strategy’s window.')+checkedArchiveSpan(r);return;
    }
+   const dateMap=coveredDateMap(r,planned);
+   if(dateMap.state==='invalid'){
+    coverageLine.textContent='Available trading days: unavailable. Archive eligible session date list is inconsistent. Check availability again.';return;
+   }
+   eligibleDateMap=dateMap;
    availability=r;days.max=String(r.max_days);days.disabled=busy;if(!days.value)days.value='1';
    lastDuration=days.value;
    const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',owner_private_upstox:'Personal Upstox spot'}[r.spot_source]||'Verified archive';
    coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
      ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
-   run.disabled=busy||!usable();
+   run.disabled=busy||!usable();renderDatePreview();
   }catch(e){if(gen===epoch&&req===token&&attached())coverageLine.textContent='Available trading days: unavailable. '+archiveReason(e.message,e.message);}
   finally{if(coveragePending===pending)coveragePending=null;if(gen===epoch&&req===token&&attached())retry.disabled=busy;}
  }
  retry.onclick=()=>{
   if(busy||retry.disabled||!attached())return;
-  if(!cutoff.validity.valid){coverageLine.textContent='Choose a valid archive cutoff.';return;}
+  if(!cutoff.validity.valid){++token;coveragePending=null;availability=null;clearDatePreview();days.disabled=true;run.disabled=true;coverageLine.textContent='Choose a valid archive cutoff.';return;}
   return check();
  };
  cutoff.onchange=()=>{
   if(busy)return;
   days.value='';lastDuration=days.value;durationRevision++;clearResult();
   if(cutoff.validity.valid)check();
-  else{++token;coveragePending=null;availability=null;days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
+  else{++token;coveragePending=null;availability=null;clearDatePreview();days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
- form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry);panel.append(form,output,history);
+ panel.ontoggle=()=>{if(panel.open){checkPin();if(crossSession){crossSession.attach(panel,refreshCrossComparison);refreshCrossComparison();}if(!busy)check();}else{resetPin();if(crossSession)refreshCrossComparison();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
+ form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry,datePreview);panel.append(form,output,history);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
   if(!usable()){
@@ -643,6 +993,65 @@ NOTICE_LINE_JS=r"""
 function notificationSummary(item,dateText){
  const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  return mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+dateText;
+}
+
+function guardianNoticeIdentity(item){
+ if(!item||item.category!=='system'||item.execution_mode!=='informational'||item.run_id!==null||
+    typeof item.event_id!=='string'||typeof item.message!=='string')return null;
+ const m=/^guardian:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):(opened|critical|resolved|reminder:\d{4}-\d{2}-\d{2})$/.exec(item.event_id);
+ if(!m)return null;
+ const phase=m[2].startsWith('reminder:')?'reminder':m[2];
+ if(item.severity!==({opened:'warning',critical:'critical',resolved:'info',reminder:'critical'})[phase])return null;
+ const checks=['market_port','builder_port','desk_port','identity_db','market_db','disk','memory','load'];
+ const check=checks.find(c=>item.message===(phase==='reminder'?'Unacknowledged critical incident: '+c:'System observation: '+c+' '+phase));
+ const observed=guardianNoticeTime(item.recorded_at);
+ return check&&observed!==null?{incident:m[1],check,phase,recorded:observed}:null;
+}
+function guardianNoticeTime(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return null;
+ const n=Date.parse(value);return Number.isFinite(n)?n:null;
+}
+function guardianNoticeCurrent(identity,result){
+ if(!identity||!Array.isArray(result?.incidents)||result.incidents.length>100)return null;
+ const matches=result.incidents.filter(i=>i?.incident_id===identity.incident);
+ if(matches.length!==1)return null;
+ const i=matches[0],first=guardianNoticeTime(i.first_seen),last=guardianNoticeTime(i.last_seen),resolved=guardianNoticeTime(i.resolved_at),ack=guardianNoticeTime(i.acknowledged_at);
+ if(i.check_id!==identity.check||i.diagnostic_scope!=='recorded_probe_symptom'||i.root_cause!=='unverified'||
+    !['warning','critical','unavailable'].includes(i.severity)||
+    !Number.isSafeInteger(i.occurrences)||i.occurrences<1||first===null||last===null||last<first||first>identity.recorded||
+    (i.resolved_at!==null&&(resolved===null||resolved<first))||(i.acknowledged_at!==null&&(ack===null||ack<first)))return null;
+ const keys={kind:['tcp_listener','http_liveness','select_1','host_memory','host_load'],
+  reason:['unreachable','unexpected_health_response','health_request_unavailable','not_configured','query_unavailable','disk_probe_unavailable','memory_probe_unavailable','load_probe_unavailable','probe_failed']};
+ const numeric=['port','latency_ms','free_bytes','total_bytes','free_pct','available_bytes','available_pct','load_1m','logical_cpus','interval_seconds'];
+ const evidence=i.evidence_state==='observed'&&i.evidence&&typeof i.evidence==='object'&&!Array.isArray(i.evidence)?Object.entries(i.evidence):[];
+ const valid=evidence.length>0&&evidence.every(([k,v])=>Object.hasOwn(keys,k)?keys[k].includes(v):numeric.includes(k)&&typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e18&&
+   (!['free_pct','available_pct'].includes(k)||v<=100)&&(k!=='interval_seconds'||Number.isInteger(v)&&v>=15&&v<=300));
+ return {check:i.check_id,severity:i.severity,first:i.first_seen,last:i.last_seen,occurrences:i.occurrences,
+         resolved:i.resolved_at,ack:i.acknowledged_at,evidence:valid?evidence.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):null};
+}
+function attachGuardianNoticeDetail(row,item,node,read,current){
+ const identity=guardianNoticeIdentity(item);
+ if(!identity||!current())return;
+ const btn=node('button','View recorded incident'),detail=node('p','');btn.type='button';detail.setAttribute('role','status');
+ let pending=false;
+ btn.onclick=async()=>{
+  if(pending||!current()||!row.isConnected)return;
+  pending=true;btn.disabled=true;detail.textContent='Reading current recorded incident…';
+  const owns=()=>current()&&row.isConnected;
+  try{
+   const result=await read('/api/admin/guardian');
+   if(!owns())return;
+   const record=guardianNoticeCurrent(identity,result);
+   if(!record){detail.textContent='Exact current recorded incident unavailable in the bounded history. Probe recovery is not established.';return;}
+   detail.textContent='Current recorded incident · '+record.check.replaceAll('_',' ')+' · '+record.severity+
+     ' · First '+record.first+' · Last '+record.last+' · '+record.occurrences+' observations · '+
+     (record.resolved?'Probe recovery recorded '+record.resolved:'No probe recovery recorded')+' · '+
+     (record.ack?'Acknowledged '+record.ack:'No acknowledgement recorded')+' · Last probe evidence: '+(record.evidence||'Unavailable')+
+     ' · Root cause unverified. No independent current health verification or protective action established. Prior notice is shown separately.';
+  }catch(_){if(owns())detail.textContent='Current incident unavailable. Probe recovery is not established.';}
+  finally{pending=false;if(owns())btn.disabled=false;}
+ };
+ row.append(btn,detail);
 }
 """
 
@@ -1480,24 +1889,82 @@ function guardianIncidentEvidence(item){
   Object.entries(item.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):'Unavailable or not recorded';
  return node('p','Last incident probe evidence: '+evidence+' · '+(guardianProbeScope[item.check_id]||'Observed probe')+' · Root cause not established');
 }
+// Resource samples are exact five-minute Guardian buckets, not uptime
+// samples. These bounds follow the existing owner endpoint (220 resource
+// rows, 7 reports) and Guardian probe evidence contract.
+const guardianHistoryStates=['healthy','warning','critical','unavailable'];
+const guardianDailyMaxSamples=8*288; // 8 registered checks × 288 IST-day 5-minute slots
+function guardianHistoryDay(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+ const t=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===value;
+}
+function guardianHistoryBucket(value){
+ if(typeof value!=='string')return null;
+ const m=/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.0{1,6})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+ if(!m||!guardianHistoryDay(m[1])||Number(m[2])>23||Number(m[3])>59||Number(m[4])>59)return null;
+ const t=Date.parse(value);
+ return Number.isSafeInteger(t)&&t%300000===0?t:null;
+}
+function guardianHistoryRows(samples,kind,key,maximum){
+ if(!Array.isArray(samples)||samples.length>220||samples.some(r=>!r||!['disk','memory','load'].includes(r.check_id)))return null;
+ let previous=null;const rows=[];
+ for(const r of samples){
+  if(r.check_id!==kind)continue;
+  const t=guardianHistoryBucket(r.bucket),e=r.evidence;
+  if(t===null||(previous!==null&&t<=previous)||!guardianHistoryStates.includes(r.state)||
+     r.evidence_state!=='observed'||!e||typeof e!=='object'||Array.isArray(e))return null;
+  previous=t;
+  // An unavailable measurement is a gap; it is never a zero or a
+  // substitute resource value. Contradictory numeric evidence abstains.
+  if(!Object.hasOwn(e,key))continue;
+  const value=e[key];
+  if(r.state==='unavailable'||typeof value!=='number'||!Number.isFinite(value)||value<0||
+     value>(maximum===null?1e18:maximum))return null;
+  rows.push({t,value});
+ }
+ return rows;
+}
+function guardianHistoryReportText(r,duplicate){
+ const day=guardianHistoryDay(r?.report_day)?r.report_day:null;
+ const e=r?.evidence,s=e?.samples;
+ if(!day||duplicate||r.evidence_state!=='observed'||e?.scope!=='observed_5_minute_buckets_not_uptime'||
+    !s||typeof s!=='object'||Array.isArray(s)||typeof r.delivered!=='boolean')
+  return (day||'Report day unavailable')+' · Evidence unavailable · Delivery status unavailable';
+ const counts=Object.entries(s);
+ const total=counts.reduce((n,[,v])=>n+(Number.isSafeInteger(v)&&v>=0?v:0),0);
+ if(!counts.length||counts.some(([k,v])=>!guardianHistoryStates.includes(k)||!Number.isSafeInteger(v)||v<0)||
+    total<1||total>guardianDailyMaxSamples)
+  return day+' · Evidence unavailable · Delivery status unavailable';
+ return day+' · '+counts.map(([k,v])=>k+' '+v).join(' · ')+
+  ' · '+total+' observed check-buckets; not uptime · '+(r.delivered?'Delivered':'Pending delivery');
+}
 function renderGuardianHistory(samples,reports){
  const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
  const configs=[['disk','free_pct','Storage free (%)',100],['memory','available_pct','Available RAM (%)',100],['load','load_1m','System load (1 min)',null]];
  for(const [kind,key,label,maximum] of configs){
-  const rows=samples.filter(r=>r.check_id===kind&&typeof r.evidence[key]==='number'&&Number.isFinite(r.evidence[key]));
+  const rows=guardianHistoryRows(samples,kind,key,maximum);
   const panel=node('article','');panel.append(node('strong',label));
+  if(rows===null){panel.append(node('p','Resource evidence unavailable'));host.append(panel);continue;}
   if(!rows.length){panel.append(node('p','No measured samples'));host.append(panel);continue;}
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 90');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',label+' observed samples');
-  const t0=Date.parse(rows[0].bucket),end=Date.parse(rows.at(-1).bucket),scale=maximum||Math.max(1,...rows.map(r=>r.evidence[key]));
+  const t0=rows[0].t,end=rows.at(-1).t,scale=maximum??Math.max(1,...rows.map(r=>r.value));
   let segment=[],last=null;
   const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');line.setAttribute('fill','none');svg.append(line);segment=[];};
-  for(const r of rows){const t=Date.parse(r.bucket),v=r.evidence[key];if(last!==null&&t-last>300000)flush();
-   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*Math.min(1,Math.max(0,v/scale));segment.push(x+','+y);
+  for(const r of rows){const t=r.t,v=r.value;if(last!==null&&t-last!==300000)flush();
+   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*(v/scale);segment.push(x+','+y);
    const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
-  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
+  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).value+' · gaps not interpolated'));host.append(panel);
  }
- for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
- if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
+ if(!Array.isArray(reports)||reports.length>7){
+  $('guardianReports').append(node('p','Daily report evidence unavailable.'));
+ }else if(!reports.length){
+  $('guardianReports').append(node('p','No previous-day report recorded.'));
+ }else{
+  const days=new Map();
+  for(const r of reports)if(guardianHistoryDay(r?.report_day))days.set(r.report_day,(days.get(r.report_day)||0)+1);
+  for(const r of reports)$('guardianReports').append(node('article',guardianHistoryReportText(r,days.get(r?.report_day)>1)));
+ }
 }
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();
@@ -1649,6 +2116,7 @@ function renderNotification(item,gen){
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
  else if(item.category==='system'){const link=node('a','Reliability Centre');link.href='#guardianPanel';row.append(link);}
  else if(item.category==='market'){const link=node('a','Market chart diagnostics');link.href='#deskCharts';row.append(link);}
+ if(deskOwner)attachGuardianNoticeDetail(row,item,node,api,()=>gen===epoch&&deskOwner&&!$('workspace').hidden);
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){

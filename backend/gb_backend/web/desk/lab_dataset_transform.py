@@ -6,6 +6,8 @@ from .lab_pivot_sheet import JS as PIVOT_SHEET_JS
 from .lab_sheet_return_workbench import JS as SHEET_RETURN_WORKBENCH_JS
 from .lab_sheet_measure_workbench import JS as SHEET_MEASURE_WORKBENCH_JS
 from .lab_linked_sheet_series_workbench import JS as LINKED_SHEET_SERIES_WORKBENCH_JS
+from .lab_model_iv_workbench import JS as MODEL_IV_WORKBENCH_JS
+from .lab_linked_iv_workbench import JS as LINKED_IV_WORKBENCH_JS
 JS=r"""
 function dockDatasetTransform(host,l){
  const box=node('section',''),out=node('div',''),status=node('p','');
@@ -58,6 +60,8 @@ function dockDatasetTransform(host,l){
  dockPinnedSheetReturnWorkbench(host,l);
  dockPinnedSheetMeasureWorkbench(host,l);
  dockLinkedSheetSeriesWorkbench(host,l);
+ dockPinnedModelIvWorkbench(host,l);
+ dockLinkedModelIvWorkbench(host,l);
 }
 """
-JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS+PIVOT_SHEET_JS+SHEET_RETURN_WORKBENCH_JS+SHEET_MEASURE_WORKBENCH_JS+LINKED_SHEET_SERIES_WORKBENCH_JS
+JS+=LINKED_IV_WORKBENCH_JS+MODEL_IV_WORKBENCH_JS+SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS+PIVOT_SHEET_JS+SHEET_RETURN_WORKBENCH_JS+SHEET_MEASURE_WORKBENCH_JS+LINKED_SHEET_SERIES_WORKBENCH_JS

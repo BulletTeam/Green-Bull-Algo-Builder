@@ -111,9 +111,71 @@ function dockExecutionAttemptEvidence(out,attempts){
 }
 function dockExecutionTiming(out,receipt){
  if(!receipt)return;
+ function bindingReview(u){
+  const unavailable=()=>out.append(node('p','Distinct binding review partition unavailable; no readiness inferred.'));
+  const p=u?.binding_review_partition,ds=['not_claimed','unknown','acknowledged'],
+    os=['unobserved','pending_observed','terminal_observed'],cs=['no_receipt','pending_receipt','terminal_receipt'],
+    reasonKeys=['unknown_dispatch','unobserved','pending_observed','pending_cancel'],
+    cancelKeys=['unknown','acknowledged','filled_confirmed','cancelled_confirmed','rejected_confirmed'];
+  const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=512;
+  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
+  const flags=['account_position_verified','fresh_broker_verification','recovery_authority','retry_authority','execution_eligible','live_orders_enabled'];
+  if(!p||!['no_recorded_attempts','retained_run_review_required','retained_terminal_orders_only'].includes(u.state)||
+     !flags.every(k=>u[k]===false&&p[k]===false)||p.scope!=='retained_binding_review_reasons_not_recovery_authority'||
+     u.complete_run_attempt_partition!==true||!count(u.recorded_attempts)||p.classified_bindings!==u.recorded_attempts||
+     ![p.distinct_review_bindings,p.multiple_reason_bindings,p.no_listed_reason_bindings,
+       u.unobserved_attempts,u.pending_observed_attempts,u.terminal_observed_attempts,
+       u.pending_cancel_receipts,u.transport_unknown_with_terminal_observation].every(count)||
+     !exact(u.dispatch_counts,ds)||!ds.every(k=>count(u.dispatch_counts[k]))||
+     !exact(u.unobserved_by_dispatch,ds)||!ds.every(k=>count(u.unobserved_by_dispatch[k]))||
+     !exact(u.cancel_counts,cancelKeys)||!cancelKeys.every(k=>count(u.cancel_counts[k]))||
+     !exact(p.reason_counts,reasonKeys)||!reasonKeys.every(k=>count(p.reason_counts[k]))||
+     !exact(p.cells,ds)||!ds.every(d=>exact(p.cells[d],os)&&os.every(o=>exact(p.cells[d][o],cs)&&cs.every(c=>count(p.cells[d][o][c])))))return unavailable();
+  const dispatch=Object.fromEntries(ds.map(k=>[k,0])),observation=Object.fromEntries(os.map(k=>[k,0])),
+    unseen=Object.fromEntries(ds.map(k=>[k,0])),cancel=Object.fromEntries(cs.map(k=>[k,0])),
+    reasons=Object.fromEntries(reasonKeys.map(k=>[k,0])),rows=[];
+  let total=0,distinct=0,overlap=0,unknownTerminal=0;
+  for(const d of ds)for(const o of os){
+   for(const c of cs){
+    const n=p.cells[d][o][c];
+    if(c==='terminal_receipt'&&o!=='terminal_observed'&&n!==0)return unavailable();
+    total+=n;dispatch[d]+=n;observation[o]+=n;cancel[c]+=n;if(o==='unobserved')unseen[d]+=n;
+    if(d==='unknown'&&o==='terminal_observed')unknownTerminal+=n;
+    const marked=[d==='unknown',o==='unobserved',o==='pending_observed',c==='pending_receipt'];
+    reasonKeys.forEach((k,i)=>{if(marked[i])reasons[k]+=n;});
+    if(marked.some(Boolean))distinct+=n;if(marked.filter(Boolean).length>1)overlap+=n;
+   }
+   rows.push([d.replaceAll('_',' '),o.replaceAll('_',' '),...cs.map(c=>p.cells[d][o][c])]);
+  }
+  if(total!==u.recorded_attempts||distinct!==p.distinct_review_bindings||overlap!==p.multiple_reason_bindings||
+     total-distinct!==p.no_listed_reason_bindings||unknownTerminal!==u.transport_unknown_with_terminal_observation||
+     ds.some(k=>dispatch[k]!==u.dispatch_counts[k]||unseen[k]!==u.unobserved_by_dispatch[k])||
+     reasonKeys.some(k=>reasons[k]!==p.reason_counts[k])||
+     observation.unobserved!==u.unobserved_attempts||observation.pending_observed!==u.pending_observed_attempts||
+     observation.terminal_observed!==u.terminal_observed_attempts||
+     cancel.pending_receipt!==u.pending_cancel_receipts||
+     cancel.pending_receipt!==u.cancel_counts.unknown+u.cancel_counts.acknowledged||
+     cancel.terminal_receipt!==u.cancel_counts.filled_confirmed+u.cancel_counts.cancelled_confirmed+u.cancel_counts.rejected_confirmed)return unavailable();
+  out.append(node('p',distinct+' distinct retained bindings with listed review reasons · '+overlap+
+    ' with multiple reasons · '+(total-distinct)+' with none of these reasons. Open legs remain separate; none of these counts establishes account clearance or permission to recover/retry.'),
+    node('p','Overlapping reason counts: unknown dispatch '+reasons.unknown_dispatch+' · unobserved '+reasons.unobserved+
+      ' · pending observation '+reasons.pending_observed+' · pending cancellation '+reasons.pending_cancel+'.'));
+  labTable(out,['Dispatch','Observation','No cancel receipt','Pending cancel receipt','Terminal cancel receipt'],rows);
+ }
+
  out.append(node('h4','Execution Report'),node('p',receipt.method),
    node('p','UI submission, pre-reservation processing, on-wire send and provider acceptance/market wait are unavailable. Adapter timing includes SDK, network and broker/API time together.'));
  dockExecutionDecisionReview(out,receipt.decision_review);
+ const u=receipt.run_uncertainty;
+ if(u){
+  out.append(node('h5','Recovery evidence · retained run only'));
+  if(u.state==='unavailable')out.append(node('p','Full retained run uncertainty unavailable.'));
+  else out.append(node('p',u.state.replaceAll('_',' ')+' · '+u.recorded_attempts+' attempts · '+u.unobserved_attempts+' unobserved · '+u.pending_observed_attempts+' pending observed · '+u.terminal_observed_attempts+' terminal observed'),
+   node('p','Unknown dispatch '+u.dispatch_counts.unknown+' · Unknown dispatch with terminal observation '+u.transport_unknown_with_terminal_observation+' · Pending cancel receipts '+u.pending_cancel_receipts+' · Observed open legs '+u.observed_open_legs));
+  bindingReview(u);
+  out.append(node('p','No current account-position verification, recovery or retry authority.'));
+ }
+ if(receipt.confirmed_fill_source_state==='source_mismatch_or_unavailable')out.append(node('p','Confirmed provider fill timing unavailable: retained source mismatch.'));
  if(!receipt.attempts.length){
   const empty=node('p','');empty.append(node('strong','Where did the delay happen? '),node('span','Unavailable: no recorded order attempts.'));out.append(empty);return;
  }

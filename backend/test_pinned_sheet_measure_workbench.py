@@ -83,6 +83,14 @@ CHECKS=r'''
  assert.deepEqual(projection.rows.map(x=>x.value),['9007199254740993',null,null,'0']);
  assert.deepEqual(projection.rows.map(x=>x.state),['observed','reported_volume_null','observation_absent_in_pinned_report','observed']);
  assert.equal(projection.rows[1].source.witness,'pinned_row_without_measure');assert.equal(projection.rows[2].source.fetched_at,null);
+ const digest=await dockSheetReturnDigest(projection);
+ const all=await dockTypedPivotProject(projection,digest,1,4,'all','sum',()=>true),segment=await dockTypedPivotProject(projection,digest,2,4,'all','sum',()=>true);
+ assert.equal(all.groups[0].values.sum,'9007199254740993');assert.equal(segment.groups[0].values.sum,'0');
+ assert.deepEqual([segment.groups[0].known_count,segment.groups[0].absent_observations,segment.groups[0].unreported_measures],[1,1,1]);
+ assert.deepEqual(segment.groups[0].members.map(x=>x.cell),['D2','D3','D4']);
+ const unknownGroup=await dockTypedPivotProject(projection,digest,2,3,'month','sum',()=>true);assert.equal(unknownGroup.groups[0].values.sum,null);
+ assert.equal(await dockTypedPivotProject(projection,digest,1,4,'all','sum',()=>false),null);
+ await assert.rejects(()=>dockTypedPivotProject(projection,digest,1,4,'all','mean',()=>true));
  const rounded=structuredClone(fixture.reply);rounded.cells.D1.value='9007199254740992';
  assert.throws(()=>dockSheetMeasureProject(spec,rounded,exactSource,source.id,fixture.input_sha)); // reject rounded unsafe value
  const forged=structuredClone(fixture.reply);forged.lineage.D1[0].unit='INR';
@@ -97,12 +105,17 @@ CHECKS=r'''
  const table=w.host.all().find(x=>x.tag==='table');
  assert(table.textContent.includes('9007199254740993')&&table.textContent.includes('reported_volume_null')&&table.textContent.includes('observation_absent_in_pinned_report'));
  assert(!w.host.all().some(x=>x.textContent.includes('escaped memo raw content')));
+ const pivot=w.host.all().find(x=>x.tag==='button'&&x.textContent==='Group selected captured typed rows');assert(pivot);await pivot.onclick();
+ assert(w.host.all().some(x=>x.attrs['aria-label']==='Captured typed pivot — Known reported volume sum (count)'));assert.equal(calls.length,2);
+ assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes('9007199254740993')&&x.textContent.includes('D4')));
  w.mode.value='close';w.mode.onchange();assert(!w.host.all().some(x=>x.tag==='svg'));
 
  w=open('close');await w.capture.onclick();
  const closeSvg=w.host.all().find(x=>x.tag==='svg');assert(closeSvg);
  assert.equal(closeSvg.attrs['aria-label'],'Pinned Sheet Stored close (INR) — exact selected dates');
  assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes('observation_absent_in_pinned_report')));
+ const closePivot=w.host.all().find(x=>x.tag==='button'&&x.textContent==='Group selected captured typed rows');await closePivot.onclick();
+ assert(w.host.all().some(x=>x.attrs['aria-label']==='Captured typed pivot — Arithmetic mean close (INR)'));
 
  // All selected values unknown: both explicitly pinned owner reports can be
  // read to establish the unique exact daily source. No chart is fabricated.
@@ -111,6 +124,8 @@ CHECKS=r'''
  assert(!w.host.all().some(x=>x.tag==='svg'));
  assert(w.host.all().some(x=>x.textContent.includes('No selected measure values are available')));
  assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes('reported_volume_null')));
+ await w.host.all().find(x=>x.tag==='button'&&x.textContent==='Group selected captured typed rows').onclick();
+ assert(!w.host.all().some(x=>x.tag==='svg'));assert(w.host.all().some(x=>x.textContent.includes('No known selected values; aggregate and chart unavailable.')));
 
  // Foreign selected panel context never reaches snapshot.
  calls=[];w=open();w.pick.value=wrong.id;w.pick.onchange();await w.capture.onclick();assert.equal(calls.length,0);
