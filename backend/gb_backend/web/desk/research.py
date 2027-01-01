@@ -101,6 +101,9 @@ const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SC
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriteria=null,scanBusy=false;
+// Keep the server-normalized immutable saved criteria separate from the raw editor signature.
+let scanSavedCanonical=null;
+const scanSavedRequestPins=new WeakMap(),SCAN_SAVED_SCOPE_PIN=Symbol('exact saved criteria pin');
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
 let scanTimelineOpen=null;
 let scanCatalogOpen=null;
@@ -127,7 +130,7 @@ function scanSelect(options,value,change){
 }
 function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
-function invalidateScan(){clearScanHistory();scanDatasetReset();scanResetPreviousPages();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanSavedCriteria=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function invalidateScan(){clearScanHistory();scanDatasetReset();scanResetPreviousPages();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanSavedCriteria=null;scanSavedCanonical=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
@@ -236,7 +239,10 @@ function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDa
 // run must use the edited draft. Continuation callers retain their pinned request.
 function scanRequest(){
  const criteria=scanCriteria(),saved=scanSaved&&scanSavedCriteria===JSON.stringify(criteria);
- return {criteria:saved?null:criteria,scan_id:saved?scanSaved:null};
+ const request={criteria:saved?null:criteria,scan_id:saved?scanSaved:null};
+ if(saved&&scanSavedCanonical?.ownerEpoch===epoch&&scanSavedCanonical.scan_id===scanSaved)
+  scanSavedRequestPins.set(request,scanSavedCanonical);
+ return request;
 }
 function duplicateScanName(name,items){
  const used=new Set(items.map(item=>item.name));
@@ -620,13 +626,28 @@ function scanDateKey(value){
 }
 function scanNextDay(value){const ms=scanDateKey(value);return ms===null?null:new Date(ms+86400000).toISOString().slice(0,10);}
 function scanScope(request){
- try{return request.criteria??JSON.parse(scanSavedCriteria)}catch(_){return null;}
+ if(request?.criteria!=null)return request.criteria;
+ const pin=request&&scanSavedRequestPins.get(request);
+ if(!pin||pin.ownerEpoch!==epoch||pin.scan_id!==request.scan_id||!pin.criteria||
+    typeof pin.criteria!=='object'||Array.isArray(pin.criteria))return null;
+ return {...pin.criteria,[SCAN_SAVED_SCOPE_PIN]:true};
+}
+// Compare the already-normalized saved server object exactly, ignoring only
+// object key order. Preserve array order, types and every nested rule value;
+// historical evaluation intentionally replaces only the as_of key.
+function scanCanonicalEqual(a,b,depth=0){
+ if(a===b)return true;
+ if(depth>32||a===null||b===null||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ if(Array.isArray(a))return a.length===b.length&&a.every((x,i)=>scanCanonicalEqual(x,b[i],depth+1));
+ const ka=Object.keys(a).sort(),kb=Object.keys(b).sort();
+ return ka.length===kb.length&&ka.every((k,i)=>k===kb[i]&&scanCanonicalEqual(a[k],b[k],depth+1));
 }
 function scanScopeMatches(criteria,expected,asOf){
  if(!criteria||!expected||!['NSE','BSE'].includes(criteria.exchange)||criteria.exchange!==expected.exchange||
     (criteria.timeframe??'daily')!==(expected.timeframe??'daily')||criteria.as_of!==asOf||!criteria.filters||typeof criteria.filters!=='object')return false;
  const a=criteria.symbols??[],b=expected.symbols??[];
- return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length||JSON.stringify([...a].sort())!==JSON.stringify([...b].sort()))return false;
+ return !expected[SCAN_SAVED_SCOPE_PIN]||scanCanonicalEqual(criteria,{...expected,as_of:asOf});
 }
 const SCAN_RECEIPT_HASH=/^[a-f0-9]{64}$/,SCAN_RECEIPT_UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function scanPageReceiptMatches(r,expected,after,asOf=expected?.as_of??null){
@@ -718,9 +739,11 @@ async function runScan(after=null){
  const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
  $('scanStatus').textContent='Scanning bounded catalog page…';
  try{
+  const expected=scanScope(request);
+  if(!expected)throw Error('Exact saved scan criteria unavailable: reload the saved revision.');
   const r=await api('/api/workspace/scans/run',{...request,after});
   if(gen!==epoch||rev!==scanRevision)return;
-  if(!scanPageReceiptMatches(r,scanScope(request),after))throw Error('Invalid scan response: incomplete or mismatched receipt');
+  if(!scanPageReceiptMatches(r,expected,after))throw Error('Invalid scan response: incomplete or mismatched receipt');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
   scanSetPage({page:r,request,cursor:after,epoch:gen});
   if(prior){scanPreviousPages.push(prior);if(scanPreviousPages.length>SCAN_PREVIOUS_PAGE_LIMIT)scanPreviousPages.shift();}
@@ -829,9 +852,11 @@ async function runScanHistory(after=null,windowStart=null){
  scanTimelineReset();const gen=epoch,rev=++scanHistoryRev;scanDatasetReset();scanResetPreviousPages();scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanStatus').textContent='';$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryPrevious').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
+  const expected=scanScope(request);
+  if(!expected)throw Error('Exact saved scan criteria unavailable: reload the saved revision.');
   const r=await api('/api/workspace/scans/history',{...request,after,start,end});
   if(gen!==epoch||rev!==scanHistoryRev||rangeStart!==$('scanHistoryStart').value||end!==$('scanHistoryEnd').value)return;
-  if(!scanHistoryReceiptMatches(r,scanScope(request),after,start,end))throw Error('Invalid scan history: incomplete or mismatched receipt');
+  if(!scanHistoryReceiptMatches(r,expected,after,start,end))throw Error('Invalid scan history: incomplete or mismatched receipt');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
   scanShowHistory({history:r,request,day:null,epoch:gen,start:rangeStart,end,windowStart:start,cursor:after});
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
@@ -846,6 +871,7 @@ $('scanSave').onclick=async()=>{
  if(gen!==epoch||rev!==scanRevision)return;
  if(name===$('scanName').value.trim()&&signature===JSON.stringify(scanCriteria())){
   scanSaved=r.scan_id;scanSavedCriteria=signature;
+  scanSavedCanonical={ownerEpoch:gen,scan_id:r.scan_id,criteria:structuredClone(r.criteria)};
   $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;
  }else $('scanStatus').textContent='Saved previous draft as '+r.name+'; current edits are not saved.';
  refreshScanLibrary();}
@@ -864,7 +890,7 @@ async function refreshScanLibrary(){
   for(const item of r.items){
    const paperRule=item.criteria.timeframe==='paper_run',minuteRule=item.criteria.timeframe==='intraday';
    const row=node('article','');row.append(node('strong',item.name),node('p',paperRule?'Synthetic Paper run '+item.criteria.run_id+' · '+item.created_at:item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   if(!minuteRule&&!paperRule)row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   if(!minuteRule&&!paperRule)row.append(scanButton('Load saved scan',()=>{if(gen!==epoch)return;invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());scanSavedCanonical={ownerEpoch:gen,scan_id:item.scan_id,criteria:structuredClone(item.criteria)};renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
    const alert=alertRules?.get(item.scan_id);
    const canAlert=item.criteria.as_of===null&&(item.criteria.timeframe||'daily')==='daily'&&Array.isArray(item.criteria.symbols)&&item.criteria.symbols.length>=1&&item.criteria.symbols.length<=8;

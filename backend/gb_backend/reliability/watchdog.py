@@ -57,7 +57,8 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
             started=time.monotonic()
             next_check=started
             last=None;bad=0;interruption_attempted=False
-            interruption_started=False;interruption_deadline=None;interruption_timeout_reported=False
+            interruption_entered=False;interruption_started=False
+            interruption_deadline=None;interruption_timeout_reported=False
             unqualified_reported=False
             try:
                 while not stop.is_set() and child.poll() is None:
@@ -80,7 +81,7 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
                                 print(json.dumps(dict(event="guardian_interrupt_blocked",reason="heartbeat_unverified")),flush=True)
                                 unqualified_reported=True
                         else:unqualified_reported=False
-                        if state=="observed" and not interruption_started:
+                        if state=="observed" and not interruption_entered:
                             interruption_attempted=False
                         if bad>=2 and child.poll() is None and not interruption_attempted:
                             interruption_attempted=True
@@ -93,13 +94,18 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
                                 print(json.dumps(dict(event="guardian_interrupt_blocked",reason=reason)),flush=True)
                             else:
                                 def begin_interruption():
-                                    nonlocal interruption_started
+                                    nonlocal interruption_entered,interruption_started
                                     # Policy acquisition can block. Validate stop,
                                     # exact monitored child and heartbeat again
                                     # while the durable owner permission is held.
                                     if stop.is_set() or child.poll() is not None:return False
                                     if heartbeat_state(child) not in ("stale","stopped"):return False
                                     if stop.is_set() or child.poll() is not None:return False
+                                    # Entering TERM is the irreversible boundary. An exception
+                                    # cannot tell us whether the signal was delivered. Keep the
+                                    # fence for this exact child even if its heartbeat recovers.
+                                    if interruption_entered:return False
+                                    interruption_entered=True
                                     child.terminate()
                                     interruption_started=True
                                     return True
@@ -110,6 +116,11 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
                                 if interruption_started:
                                     interruption_deadline=time.monotonic()+10
                                     print(json.dumps(dict(event="guardian_interrupt_started")),flush=True)
+                                elif interruption_entered:
+                                    # Never represent an attempted but unconfirmed TERM as a
+                                    # denied policy check, nor retry/force-kill it automatically.
+                                    print(json.dumps(dict(event="guardian_interrupt_unresolved",
+                                        reason="termination_outcome_unknown")),flush=True)
                                 else:
                                     print(json.dumps(dict(event="guardian_interrupt_blocked",
                                         reason="policy_or_current_health_unavailable")),flush=True)
