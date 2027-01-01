@@ -1,5 +1,5 @@
 """Descriptive daily research, never live prices, AI output or trading signals."""
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation, localcontext, Context, ROUND_HALF_EVEN
 from datetime import date
 
 MAX_BARS = 120
@@ -40,8 +40,8 @@ def chart_sma_series(rows):
     """Same validated input and SMA arithmetic as descriptive research."""
     closes,_,_=_validated_ohlc(rows)
     result=[]
-    with localcontext() as ctx:
-        ctx.prec=40
+    # Shared prepared results are keyed by observations, not caller context.
+    with localcontext(Context(prec=40,rounding=ROUND_HALF_EVEN)):
         for i,row in enumerate(rows):
             result.append(dict(day=row['day'],**{
                 'sma'+str(k):format(_mean(closes[i+1-k:i+1]).quantize(Decimal('0.0001')),'f')
@@ -53,8 +53,7 @@ def summarize(rows,*,intraday=False):
     closes,highs,lows=_validated_ohlc(rows,intraday=intraday)
     def fmt(n):
         return format(n.quantize(Decimal('0.0001')), 'f') if n is not None else None
-    with localcontext() as ctx:
-        ctx.prec=40
+    with localcontext(Context(prec=40,rounding=ROUND_HALF_EVEN)):
         n=len(closes)
         def change(k):
             return fmt((closes[-1]/closes[-1-k]-1)*100) if n>k else None
