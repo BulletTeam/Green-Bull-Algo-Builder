@@ -48,15 +48,16 @@ const ref={strategy_id:'12345678-1234-1234-1234-123456789abc',snapshot_hash:'a'.
 const p={id:'saved-panel',tool:'saved_setup',wide:false,collapsed:false};
 const lab={kind:'options',strategy:ref,panels:[p],draft:{legs:[{hypothetical:true}]}};
 const dockCurrent=()=>lab,dockPanelContext=(panel,l)=>panel.context||l;
+const canonicalRule={on:true,join:'AND',group_open:0,group_close:0,l:'close',ls:'0',op:'above',r:'number',rs:'0',num:'90',mul:'1'};
 const review={...ref,instrument:'N50',timeframe:5,signal_chart:'spot',source:'shared_builder_normalization',
  normalized_only:true,execution_eligible:false,backtest_performed:false,live_orders_enabled:false,
- cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',expiry_date:null,strike_mode:'atm',strike:{mode:'atm'},lots:1}]}]};
+ cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,entry_research_conditions:[canonicalRule],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',expiry_date:null,strike_mode:'atm',strike:{mode:'atm'},lots:1}]}]};
 const listed={items:[{...ref,instrument:'N50',secondary_index:null}]};
 const sample=i=>({closed_at:day+'T09:'+String(20+i*5).padStart(2,'0')+':00+05:30',close:'100.0',condition_state:'spot_condition_true',conditions:[{slot_index:0,left:'100.0',right:'90.0',state:'match'}]});
 const receipt={...ref,instrument:'N50',source:'legacy_gb_spot',scope:'spot_entry_condition_only',start:day,end:day,
  live:false,execution_eligible:false,provider_verified:false,calendar_verified:false,contract_mapping_verified:false,
  acquisition_cutoff_verified:false,evidence_sha256:'b'.repeat(64),timeframe_minutes:5,limitations:['No full setup evidence.'],
- supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{on:true,join:'AND',group_open:0,group_close:0,l:'close',ls:'0',op:'above',r:'number',rs:'0',num:'90',mul:'1'}],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',strike_mode:'atm',lots:'1'}]}],
+ supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{...canonicalRule}],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',strike_mode:'atm',lots:'1'}]}],
  days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:'c'.repeat(64),
  cases:[{case_index:0,state:'spot_condition_matches',matches:3,unknown_bars:0,window_bars:3,
  full_setup_state:'unknown_contract_and_execution_evidence',samples:[sample(0),sample(1),sample(2)],samples_truncated:false}]}]};
@@ -84,6 +85,29 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  assert.equal(dockSavedSetupContextRange(day,day,'2025-01-03'),false);
  const item=dockSavedSetupReviewedItem(listed,review,ref);
  assert.equal(dockSavedSetupReceiptValid(receipt,item,review,day,day),true);
+ // Exact rule count is not exact saved rule identity. Reject a different
+ // strategy rule even when strategy/hash/case/count remain unchanged.
+ for(const mutate of [
+  row=>row.num='91',row=>row.op='below',row=>row.l='open',row=>row.ls='1',
+  row=>row.join='OR',row=>row.group_open=1,row=>row.mul='2',row=>row.left_formula='high+low',
+  row=>row.right_formula='close*2',row=>row.num=90,row=>delete row.rs
+ ]){
+  const forged=structuredClone(receipt);mutate(forged.cases[0].entry_conditions[0]);
+  assert.equal(dockSavedSetupReceiptValid(forged,item,review,day,day),false,'changed ordered rule accepted');
+ }
+ const missingRules=structuredClone(review);delete missingRules.cases[0].entry_research_conditions;
+ assert.throws(()=>dockSavedSetupReviewedItem(listed,missingRules,ref));
+ assert.equal(dockSavedSetupReceiptValid(receipt,item,missingRules,day,day),false);
+ const formulaReview=structuredClone(review),formulaReceipt=structuredClone(receipt);
+ const formulaRule={...canonicalRule,left_formula:'close+high',right_formula:'open*2'};
+ const disabledRule={...canonicalRule,on:false,num:'80'};
+ formulaReview.cases[0].entry_research_conditions=[formulaRule,disabledRule];
+ formulaReceipt.cases[0].entry_conditions=[Object.fromEntries(Object.entries(formulaRule).reverse()),{...disabledRule}];
+ assert.equal(dockSavedSetupReceiptValid(formulaReceipt,item,formulaReview,day,day),true);
+ for(const mutate of [rows=>rows.reverse(),rows=>rows[0].left_formula='open+high',rows=>rows[1].num='81']){
+  const altered=structuredClone(formulaReceipt);mutate(altered.cases[0].entry_conditions);
+  assert.equal(dockSavedSetupReceiptValid(altered,item,formulaReview,day,day),false,'ordered formula/disabled slot changed');
+ }
  assert.equal(dockSavedSetupReceiptValid({...receipt,source:'other'},item,review,day,day),false);
  assert.equal(dockSavedSetupReceiptValid({...receipt,days:[]},item,review,day,day),false);
  assert.equal(dockSavedSetupReceiptValid({...receipt,timeframe_minutes:3},item,review,day,day),false);
@@ -142,6 +166,10 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  for(const forged of [swapped,missingContract,missingArchive,renamed,inventedClose,missingClose,badMinute])
   assert.equal(dockSavedSetupReceiptValid(forged,item,exactReview,day,day),false);
  assert.equal(dockSavedSetupCaseWitness(badMinute,day,0),null);
+ const changedRule=structuredClone(receipt);changedRule.cases[0].entry_conditions[0].num='123';
+ response=changedRule;const priorDownloads=downloads.length;await w.run.onclick();assert.equal(w.save.disabled,true);w.save.onclick();
+ assert.equal(downloads.length,priorDownloads);assert.ok(panel.all().some(x=>x.textContent==='Invalid or changed setup research receipt.'));
+ response=receipt;
  reviewReply=exactReview;response=contract;await w.run.onclick();assert.equal(w.save.disabled,false);
  response=swapped;await w.run.onclick();assert.equal(w.save.disabled,true);
  reviewReply=review;response=receipt;

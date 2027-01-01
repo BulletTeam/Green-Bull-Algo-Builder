@@ -4,6 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from desk_auth import Denied
 from gb_backend.strategy import revision_review as review
+from gb_backend.strategy.setup_scan import case_metadata, engine_module, normalized
 
 
 class RevisionReviewTests(unittest.TestCase):
@@ -34,6 +35,12 @@ class RevisionReviewTests(unittest.TestCase):
         self.assertEqual(case["entry_conditions"],2)
         self.assertEqual(case["entry_rule_review"]["max_group_depth"],1)
         self.assertEqual(case["entry_rule_review"]["rows"][1]["group_close"],1)
+        # The independent review carries the exact public scan rule projection,
+        # not just the count or binary floating-point display rows.
+        _,definitions=case_metadata(normalized(engine_module(),self.saved["settings"]),{"close","open"})
+        self.assertEqual(case["entry_research_conditions"],definitions[0]["entry_conditions"])
+        self.assertEqual(case["entry_research_conditions"][0]["group_open"],1)
+        self.assertIsInstance(case["entry_research_conditions"][0]["num"],str)
         self.assertEqual(case["exit_rule_review"]["enabled"],0)
         self.assertEqual(case["basket_risk"]["mtm_sl"],500)
         self.assertEqual(case["reentry"],1)
