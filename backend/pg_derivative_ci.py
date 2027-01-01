@@ -459,6 +459,7 @@ def exercise_derivatives(pools,root):
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
     exercise_dhan_option_receipts(pools)
     exercise_automatic_saved_backtest(pools,root,paired)
+    exercise_typed_seven_day_partitions(pools,root)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
 
 
@@ -648,6 +649,106 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         assert case["full_setup_state"]=="unknown_contract_and_execution_evidence"
         print("EXACT PREMIUM SETUP PASS: actual PostgreSQL retained contract, private saved revision, shared evaluator and no execution authority",flush=True)
     print("AUTOMATIC SAVED BACKTEST PASS: actual HTTPS, PostgreSQL, shared evaluator; forged and stale limits rejected",flush=True)
+
+
+
+def exercise_typed_seven_day_partitions(pools,root):
+    """Actual disposable PG rows crossing a seven-calendar-day boundary."""
+    from unittest.mock import patch
+    from store import OPT_SCHEMA
+    from test_derivative_archive import wall
+    from gb_backend.database import builder_history as bh
+    from gb_backend.database.pg_index_minutes import SOURCE,apply_plan,report as spot_report
+    first,last="2026-09-01","2026-09-09"
+    a,b=map(dt.date.fromisoformat,(first,last))
+    clock=dt.date(2026,12,6)
+    all_days=[a+dt.timedelta(days=i) for i in range((b-a).days+1)]
+    opens=[d for d in all_days if d.weekday()<5]
+    assert len(opens)==7 and opens[-1]>a+dt.timedelta(days=6)
+    ingest=pools["ingest"]; read=pools["reader"]
+    # Synthetic test-only calendar and exact minute bars, never provider claims.
+    calendar=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",
+                  scope=dict(first=first,last=last),observations=[
+        session_row(segment,d.isoformat(),"open" if d in opens else "closed",URL,
+                    [("09:15","15:30",URL)] if d in opens else [])
+        for segment in ("NSE_EQ","NSE_FNO") for d in all_days])
+    apply_reference(ingest,calendar,reference_report(calendar)["sha256"])
+    spot=dict(version=1,source=SOURCE,instrument="N50",first=first,last=last,rows=[
+        dict(minute=wall(d.isoformat(),m),open="26000",high="26001",
+             low="25999",close="26000",volume=100)
+        for d in opens for m in range(555,930)])
+    assert apply_plan(ingest,spot,spot_report(spot)["sha256"])["state"]=="imported"
+    archive=root/"typed-seven-day-options-fixture.db"
+    with sqlite3.connect(archive) as c:
+        for ddl in OPT_SCHEMA:c.execute(ddl)
+        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                  (1,"NSE_FO|91401|10-09-2026","N50","2026-09-10",26000,
+                   "CE",1,65,"SYNTHETIC CI NIFTY 26000 CE"))
+        rows=[(1,wall(d.isoformat(),m),10000,10100,9900,10000,500,1500)
+              for d in opens for m in range(555,930)]
+        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",rows)
+        c.execute("INSERT INTO ostate VALUES(1,1,?,?)",(len(rows),"2026-09-11T10:00:00"))
+    cursor=None
+    while True:
+        page,cursor=plans.read_page(archive,"upstox_option",first,last,cursor,200,
+                                   today=clock,now=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc))
+        if page is None:break
+        assert store.apply_plan(ingest,page,plans.report(page)["sha256"])["state"]=="imported"
+        if cursor is None:break
+    scope=dict(instrument="N50",first=first,last=last)
+    saved=dict(strategy_id="fixture-seven-day",snapshot_hash="a"*64,instrument="N50",
+        settings={"general":{"from":first,"to":last,"tf":1,"win_from":"09:15",
+                  "win_to":"09:20","sqoff":"09:25","chart":"spot","min_dte":0,"max_dte":30},
+                  "ind":{},"cases":[{"trigger":"time","entry_time":"09:16",
+                  "action":"BUY","opt":"CE","entry":[],"exit":[],
+                  "strike":{"mode":"offset","off":0},
+                  "sl":{"mode":"none"},"tp":{"mode":"none"},"time_stop":1}]})
+    # Actual SQL calls run through the same read-only pool/Repeatable Read.
+    # Spot falls back from empty Upstox to complete legacy source. Each spot
+    # partition issues minute rows and outside-session count queries. Each
+    # option partition issues distinct contracts and observations queries.
+    outputs=[]
+    for typed,weekly in ((False,False),(True,False),(True,True)):
+        with (patch.object(bh,"q",wraps=bh.q) as sql,
+              patch.object(bh,"_option_rows",wraps=bh._option_rows) as options):
+            result=bh.run_saved_backtest(read,saved,scope,today=clock,capture_report=True,
+                    **({"typed_source":True,"compressed_prices":True,
+                        "experimental_weekly_typed":weekly} if typed else {}))
+        bounds=[(call.args[2],call.args[3]) for call in options.call_args_list]
+        assert bounds==([(a,a+dt.timedelta(days=6)),(a+dt.timedelta(days=7),b)]
+                         if weekly else [(a,b)]),bounds
+        assert all(call.kwargs["expiry_scope"]==(a,b)
+                   and call.kwargs["reviewed_days"]=={
+                       day for day in opens if call.args[2]<=day<=call.args[3]}
+                   for call in options.call_args_list)
+        statement=[(call.args[1],call.kwargs) for call in sql.call_args_list]
+        spot_sql=[(stmt,params) for stmt,params in statement if "gb_market.index_minute_bars" in stmt]
+        contract_sql=[(stmt,params) for stmt,params in statement if "gb_market.derivative_series s" in stmt]
+        bar_sql=[(stmt,params) for stmt,params in statement if "SELECT b.series_id,b.ts,b.trade_day" in stmt]
+        assert len(spot_sql)==(8 if weekly else 4)
+        assert len(contract_sql)==len(bar_sql)==(2 if weekly else 1)
+        assert all(params["first"]==a and params["expiry_limit"]==b+dt.timedelta(days=45)
+                   for _,params in contract_sql)
+        assert all((params["lo"],params["hi"])==plans.epoch_bounds(*bound)
+                   for (_,params),bound in zip(bar_sql,bounds))
+        assert result["backtest_performed"] and result["dataset"]["option_rows"]==len(rows)
+        assert result["result"]["trades"] and result["_completed_charts"]
+        outputs.append(result)
+    assert outputs[0]==outputs[1]==outputs[2]
+    # Preview and full token proof through the same route implementation.
+    original_run=bh.run_saved_backtest
+    eager=bh.saved_backtest_availability(read,saved,today=clock)
+    assert eager["state"]=="verified" and eager["max_days"]==len(opens),eager
+    req=(len(opens),eager["coverage_token"])
+    eager_full=bh.saved_backtest_availability(read,saved,today=clock,full_window_request=req)
+    def typed_run(*args,**kwargs):
+        return original_run(*args,typed_source=True,compressed_prices=True,
+                            experimental_weekly_typed=True,**kwargs)
+    with patch.object(bh,"run_saved_backtest",side_effect=typed_run):
+        typed=bh.saved_backtest_availability(read,saved,today=clock)
+        typed_full=bh.saved_backtest_availability(read,saved,today=clock,full_window_request=req)
+    assert eager==typed and eager_full==typed_full and eager_full["_full_window_candidate"]
+    print("TYPED SEVEN-DAY PG PARTITION PASS: exact separate timestamp SQL, global expiry, tokens, canonical receipt, saved report/charts",flush=True)
 
 
 def exercise_dhan_option_receipts(pools):
