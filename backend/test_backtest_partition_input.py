@@ -378,7 +378,8 @@ class PartitionReadTests(unittest.TestCase):
         # SQL transport is mocked in this offline guard; the corresponding
         # real disposable PostgreSQL test runs the same reader without mocks.
         q1=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:[contract]))
-        q2=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:rows))
+        q2=Mock()
+        q2.mappings.return_value.yield_per.return_value=iter(rows)
         scope=dict(BODY,spot_source=SOURCE,option_archive="upstox_option")
         with patch.object(h,"q",side_effect=[q1,q2]) as query, \
                 patch.object(h,"series_row",side_effect=lambda x:x):
@@ -395,6 +396,11 @@ class PartitionReadTests(unittest.TestCase):
         self.assertEqual(query.call_args_list[0].kwargs["expiry_limit"],LAST+timedelta(days=45))
         self.assertEqual(query.call_args_list[0].kwargs["cap"],h.MAX_CONTRACTS+1)
         self.assertEqual(query.call_args_list[1].kwargs["cap"],h.MAX_OPTION_ROWS+1)
+        self.assertEqual(query.call_args_list[1].kwargs["_option_stream_rows"],2048)
+        self.assertNotIn("_option_stream_rows",query.call_args_list[0].kwargs)
+        q2.mappings.return_value.yield_per.assert_called_once_with(2048)
+        q2.mappings.return_value.all.assert_not_called()
+        q2.close.assert_called_once_with()
         for horizon in ((FIRST+timedelta(days=1),LAST),(FIRST,FIRST-timedelta(days=1)),
                         (FIRST,FIRST+timedelta(days=732)),(FIRST,LAST-timedelta(days=1)),[FIRST,LAST]):
             with self.subTest(horizon=horizon), patch.object(h,"q") as query:
@@ -406,6 +412,74 @@ class PartitionReadTests(unittest.TestCase):
             h._option_rows(self.connection,scope,FIRST,LAST,reviewed_days={FIRST},
                 expiry_scope=(FIRST,LAST),exact_keys=[(LAST,"CE",Decimal("100"))])
         query.assert_not_called()
+
+    def test_central_option_stream_statement_and_errors_match_legacy_raw_reader(self):
+        contract=self.contracts[0]
+        base=[r for r in self.options[FIRST] if r["series_id"]==contract["series_id"]]
+        outside=dict(base[-1],ts=base[-1]["ts"]+60)
+        scope=dict(BODY,last=FIRST.isoformat(),spot_source=SOURCE,option_archive="upstox_option")
+
+        class Result:
+            def __init__(self,factory):
+                self.factory=factory
+                self.all_calls=0
+                self.batches=[]
+                self.closed=0
+
+            def mappings(self):return self
+            def all(self):
+                self.all_calls+=1
+                return list(self.factory())
+            def yield_per(self,n):
+                self.batches.append(n)
+                return self
+            def __iter__(self):return iter(self.factory())
+            def close(self):self.closed+=1
+
+        def run(factory,stream,cap=10):
+            c=Mock()
+            source=Result(factory)
+            c.execute.side_effect=[Result(lambda:iter([contract])),source]
+            excluded={}
+            with patch.object(h,"series_row",side_effect=lambda row:row),patch.object(h,"MAX_OPTION_ROWS",cap):
+                try:
+                    out=h._option_rows(c,scope,FIRST,FIRST,reviewed_days={FIRST},excluded=excluded,
+                        **({"expiry_scope":(FIRST,FIRST)} if stream else {}))
+                except (ValueError,OSError) as exc:out=(type(exc),str(exc))
+            self.assertEqual(c.execute.call_count,2)
+            calls=c.execute.call_args_list
+            statements=[(str(call.args[0]),call.args[1]) for call in calls]
+            self.assertEqual(calls[0].args[0].get_execution_options(),{})
+            self.assertEqual(calls[1].args[0].get_execution_options(),{"yield_per":2048} if stream else {})
+            self.assertNotIn("_option_stream_rows",calls[1].args[1])
+            self.assertEqual(calls[1].args[1]["cap"],cap+1)
+            if stream:
+                self.assertEqual((source.all_calls,source.batches,source.closed),(0,[2048],1))
+            else:
+                self.assertEqual((source.all_calls,source.batches,source.closed),(1,[],0))
+            return out,excluded,statements
+
+        bad=dict(base[1],revision_epoch=1)
+        bad_after_outside=dict(outside,ts=outside["ts"]+60,revision_epoch=1)
+        def transport_error():
+            yield outside
+            raise OSError("fixture cursor interruption")
+        for name,factory,cap,error,count in (
+            ("success",lambda:iter([base[0],outside]),10,None,1),
+            ("invalid",lambda:iter([base[0],bad]),10,"unsupported exact archived option observation",0),
+            ("duplicate",lambda:iter([base[0],base[0]]),10,"unsupported exact archived option observation",0),
+            ("invalid after exclusion",lambda:iter([outside,bad_after_outside]),10,"unsupported exact archived option observation",1),
+            ("overflow before validation",lambda:iter([bad,base[0]]),1,"historical option candle budget exceeded",0),
+            ("overflow includes excluded",lambda:iter([base[0],outside]),1,"historical option candle budget exceeded",0),
+            ("transport failure",transport_error,10,"fixture cursor interruption",0),
+        ):
+            with self.subTest(name=name):
+                legacy=run(factory,False,cap)
+                streamed=run(factory,True,cap)
+                self.assertEqual(streamed,legacy)
+                self.assertEqual(streamed[1].get(FIRST.isoformat(),0),count)
+                if error:self.assertEqual(streamed[0][1],error)
+                else:self.assertEqual(streamed[0],([contract],[base[0]]))
 
     def test_two_partial_sources_never_form_a_complete_window(self):
         def partial(c, scope, a, b, **kw):
