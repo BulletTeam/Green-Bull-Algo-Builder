@@ -17,6 +17,7 @@ from gb_backend.web.desk.lab_tools import JS as tools_js
 from gb_backend.web.desk.lab_market_workbench import JS as chart_js
 from gb_backend.web.desk.lab_sheet_return_workbench import JS as return_js
 from gb_backend.web.desk.lab_sheet_measure_workbench import JS as measure_js
+from gb_backend.web.desk.lab_typed_series_pivot import JS as pivot_js
 
 HARNESS=r'''
 const assert=require('node:assert/strict'),crypto=require('node:crypto').webcrypto;
@@ -44,8 +45,7 @@ const labTable=(h,headers,rows)=>h.append(node('table',JSON.stringify([headers,r
 
 const l=structuredClone(fixture.lab),target=fixture.target,terminal=fixture.terminal,middle=fixture.middle,calls=[];
 let hold=false,resume=null;
-const dockCurrent=()=>l,dockPanelContext=(p,l)=>p.context?{kind:l.kind,...p.context}:{kind:l.kind,members:l.members,strategy:l.strategy,draft:{underlying:'NIFTY'}},
- dockTypedPivotViews=new Set();
+const dockCurrent=()=>l,dockPanelContext=(p,l)=>p.context?{kind:l.kind,...p.context}:{kind:l.kind,members:l.members,strategy:l.strategy,draft:{underlying:'NIFTY'}};
 const api=async(path,body)=>{
  calls.push([path,body]);
  if(path.endsWith('/sheet/graph'))return fixture.packet;
@@ -139,7 +139,7 @@ class LinkedModelIvTests(TestCase):
         digest_source=return_js[return_js.index("const dockSheetReturnSHA="):return_js.index("function dockSheetReturnSpec(")]+return_js[return_js.index("async function dockSheetReturnDigest("):return_js.index("function dockSheetReturnProject(")]
         raw_hash=measure_js[measure_js.index("async function dockSheetMeasureRawHash("):measure_js.index("function dockSheetMeasureLossless(")]
         renderer=chart_js[chart_js.index("function dockChartNumeric("):chart_js.index("function dockEquation(")]
-        script="const fixture="+json.dumps(self.fixture(),ensure_ascii=False)+";"+HARNESS+canonical_source+digest_source+raw_hash+renderer+graph_js+linked_series_js+iv_js+linked_iv_js+CHECKS
+        script="const fixture="+json.dumps(self.fixture(),ensure_ascii=False)+";"+HARNESS+canonical_source+digest_source+raw_hash+renderer+graph_js+linked_series_js+pivot_js+iv_js+linked_iv_js+CHECKS
         proc=run(["node","-"],input=script,text=True,capture_output=True,timeout=40)
         self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
         self.assertIn("LINKED MODEL IV GRAPH PASS",proc.stdout)

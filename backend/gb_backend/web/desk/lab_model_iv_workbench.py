@@ -148,6 +148,7 @@ function dockPinnedModelIvWorkbench(host,l){
    const reply=await api('/api/workspace/labs/sheet/snapshot',spec.body);if(!current())return;
    const result=await dockIvSeriesProject(spec,reply,id=>api('/api/workspace/research/read',{report_id:id}),current);
    if(!result||!current())return;dockIvSeriesRender(out,result);
+   dockTypedCalcView(out,result,result.evidence_sha256,current);
    status.textContent=result.known_count+' exact model-IV values · '+result.unavailable_count+' unavailable · no Sheet or source edits.';
   }catch(e){if(active())status.textContent=e.message;}finally{busy=false;if(box.isConnected&&!retired)capture.disabled=false;}
  });
