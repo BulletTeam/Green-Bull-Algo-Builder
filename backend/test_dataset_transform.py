@@ -53,23 +53,30 @@ class DatasetTransformTests(TestCase):
     def test_workbench_uses_exact_snapshot_then_transform_and_export(self):
         from gb_backend.web.desk.lab_dataset_transform import JS
         from gb_backend.web.desk.lab_tools import JS as tools_js
+        from gb_backend.web.desk.lab_market_workbench import JS as chart_js
         import json, shutil, subprocess
         if not shutil.which("node"):self.skipTest("Node required")
         canonical_js=tools_js[tools_js.index("function replayCanonicalJSON("):tools_js.index("async function replayCheckpoint(")]
         spec=dict(self.spec,metrics=["close_mean","close_min","close_max","known_volume_sum","change_mean_pct"])
-        fixture=dict(result=transform(self.receipt,spec),receipt=self.receipt,spec=spec)
+        numeric_chart=chart_js[chart_js.index("function dockChartNumeric("):chart_js.index("function dockEquation(")]
+        complete=dict(spec,min_close=None,max_close=None)
+        fixture=dict(result=transform(self.receipt,spec),receipt=self.receipt,spec=spec,
+                     full_result=transform(self.receipt,complete),full_spec=complete)
         setup=r"""
 const assert=require('node:assert/strict');
 let epoch=1,picks,controls={},calls=[],download=null;
-const node=(tag,text='')=>({tag,textContent:text,children:[],isConnected:true,append(...x){this.children.push(...x)},prepend(...x){this.children.unshift(...x)},replaceChildren(...x){this.children=x},setAttribute(){},checkValidity(){return true}});
+const node=(tag,text='')=>({tag,textContent:text,children:[],isConnected:true,attrs:{},style:{},classList:{add(){}},
+ append(...x){this.children.push(...x)},prepend(...x){this.children.unshift(...x)},replaceChildren(...x){this.children=x},
+ setAttribute(k,v){this.attrs[k]=String(v)},checkValidity(){return true}});
+const document={createElementNS:(ns,tag)=>node(tag)};
+const descendants=(element)=>[element,...(element.children||[]).flatMap(descendants)];
 const dockField=(name,type,v)=>{const el=node('input');el.value=v;controls[name]=el;return [node('label',name),el];};
 const dockChoice=(name,entries,v)=>dockField(name,'select',v);
 const dockButton=(name,fn)=>({...node('button',name),fn});
 const dockReportPicker=(host,cb)=>{const select={value:fixture.receipt.report_id};picks={select,choose:()=>cb(select.value)};return picks;};
 const labTable=(host,h,rows)=>host.append({rows});
-const dockNumericChart=()=>{};
 const dockDownload=(name,data)=>download=JSON.parse(data);
-const api=async(path,body)=>{calls.push([path,body]);return path.endsWith('/read')?fixture.receipt:fixture.result;};
+const api=async(path,body)=>{calls.push([path,body]);return path.endsWith('/read')?fixture.receipt:body.min_close===null&&body.max_close===null?fixture.full_result:fixture.result;};
 """
         checks=r"""
 (async()=>{
@@ -85,13 +92,31 @@ const api=async(path,body)=>{calls.push([path,body]);return path.endsWith('/read
  assert.deepEqual(calls[1][1],fixture.spec);
  const box=host.children[0],out=box.children.at(-1);
  assert.equal(out.children[1].rows.length,2);
+ // The same actual SVG renderer must not draw a continuous line between
+ // selected January 2 and February 1 observations as if they were adjacent.
+ const svg=out.children.find(x=>x.tag==='svg');assert(svg);
+ assert.equal(svg.attrs['aria-label'],'Filtered exact stored closes');
+ assert.equal(svg.children.filter(x=>x.tag==='polyline').length,0,'missing dates must break the line');
+ const markers=svg.children.filter(x=>x.tag==='circle');assert.equal(markers.length,2);
+ assert.deepEqual(markers.map(x=>x.attrs.cx),['42','310']);
  const exportButtons=out.children.filter(x=>x.tag==='button'&&x.textContent==='Export exact filter/pivot receipt');
  assert.equal(exportButtons.length,1);assert.equal(typeof exportButtons[0].fn,'function');
  exportButtons[0].fn();assert.deepEqual(download,fixture.result);assert.equal(calls.length,2);
  // Edited inputs remove old receipt and export control immediately.
+ controls['Minimum close (optional)'].value='';controls['Maximum close (optional)'].value='';
  controls['Minimum close (optional)'].oninput();assert.equal(out.children.length,0);
+ await picks.choose();
+ assert.deepEqual(calls.at(-1)[1],fixture.full_spec);
+ const complete=out.children.find(x=>x.tag==='svg');assert(complete);
+ const paths=complete.children.filter(x=>x.tag==='polyline');
+ assert.equal(paths.length,2,'two consecutive date pairs, no bridge over missing days');
+ assert(paths.every(p=>p.attrs.points.split(' ').length===2));
+ assert(Number(paths[0].attrs.points.split(' ')[1].split(',')[0])<Number(paths[1].attrs.points.split(' ')[0].split(',')[0]));
+ out.children.find(x=>x.tag==='button'&&x.textContent==='Export exact filter/pivot receipt').fn();
+ assert.deepEqual(download,fixture.full_result);
+ assert(fixture.full_result.rows.every(row=>!Object.hasOwn(row,'minute')));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-        script="const fixture="+json.dumps(fixture)+";"+setup+canonical_js+JS+checks
+        script="const fixture="+json.dumps(fixture)+";"+setup+canonical_js+numeric_chart+JS+checks
         r=subprocess.run(["node","-"],input=script,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
