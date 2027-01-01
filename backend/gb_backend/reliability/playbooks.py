@@ -6,7 +6,10 @@ playbook names below can be registered. It has no order, strategy-edit or
 credential authority. A playbook run is: lock -> circuit breaker -> pre-checks
 -> action (retry budget, deterministic backoff) -> post-checks -> rollback of
 safe reversible changes or isolate/escalate. Raw exception messages are never
-stored, only the exception class name.
+stored, only the exception class name. A callback that raises leaves its
+outcome unknown: the runner must not repeat or compensate it without external
+reconciliation. The in-process uncertainty fence is not durable evidence or
+an authorization to recover a real service.
 """
 import math
 import threading
@@ -16,6 +19,7 @@ APPROVED = ("restart_worker", "reconnect_feed", "retry_idempotent_job",
 OUTCOMES = ("recovered", "rolled_back", "escalated", "isolated", "disabled",
             "circuit_open", "busy")
 MAX_AUDIT = 500
+MAX_UNRESOLVED = MAX_AUDIT
 
 
 def with_durable_permission(pool, name, begin, *, record_restart=False):
@@ -143,6 +147,7 @@ class PlaybookRunner:
         self._books, self._disabled = {}, set()
         self._fail, self._open_until = {}, {}
         self._locks, self._guard = set(), threading.Lock()
+        self._unresolved, self._unresolved_overflow = set(), set()
         self._clock, self._sleep = clock, sleep
         self.audit = []
 
@@ -178,9 +183,15 @@ class PlaybookRunner:
             return self._finish(name, target, "circuit_open", attempts=0)
         key = (name, target)
         with self._guard:
-            if key in self._locks:
-                return dict(outcome="busy", attempts=0)
-            self._locks.add(key)
+            unresolved = key in self._unresolved or name in self._unresolved_overflow
+            if not unresolved:
+                if key in self._locks:
+                    return dict(outcome="busy", attempts=0)
+                self._locks.add(key)
+        if unresolved:
+            return self._finish(name, target, "escalated", attempts=0,
+                                failed=["previous_outcome_unresolved"],
+                                phase="uncertainty_pre", reconciliation_required=True)
         try:
             return self._run_locked(book, target, ctx)
         finally:
@@ -190,6 +201,13 @@ class PlaybookRunner:
     def _before_action(self, book, target, ctx, attempts, phase):
         # Backoff, failed health checks and another actor can invalidate the
         # previous permission or lease. Recheck at each side-effect boundary.
+        with self._guard:
+            unresolved = ((book.name, target) in self._unresolved
+                          or book.name in self._unresolved_overflow)
+        if unresolved:
+            return self._finish(book.name, target, "escalated", attempts=attempts,
+                                failed=["previous_outcome_unresolved"],
+                                phase=phase, reconciliation_required=True)
         if book.name in self._disabled:
             return self._finish(book.name, target, "disabled", attempts=attempts, phase=phase)
         pre = invariant_failures(ctx, self._clock())
@@ -198,8 +216,29 @@ class PlaybookRunner:
                                 failed=pre, phase=phase)
         return None
 
+    def _note_failure(self, book):
+        self._fail[book.name] = self._fail.get(book.name, 0) + 1
+        if self._fail[book.name] >= book.breaker_failures:
+            self._open_until[book.name] = self._clock() + book.breaker_cooldown
+
+    def _uncertain(self, book, target, attempts, phase, exc):
+        # An exception establishes no outcome for the injected side effect or
+        # its verification. A blind retry or compensation may duplicate it.
+        # Keep the quarantine even across breaker cooldown/disable toggles.
+        with self._guard:
+            if len(self._unresolved) < MAX_UNRESOLVED:
+                self._unresolved.add((book.name, target))
+            else:
+                # No silent eviction of unresolved effects. On capacity
+                # exhaustion fence this playbook, not unrelated playbooks.
+                self._unresolved_overflow.add(book.name)
+        self._note_failure(book)
+        return self._finish(book.name, target, "escalated", attempts=attempts,
+                            failed=[phase + "_raised", type(exc).__name__],
+                            phase=phase, reconciliation_required=True)
+
     def _run_locked(self, book, target, ctx):
-        attempts, last, rb_failed = 0, None, False
+        attempts, last = 0, None
         while attempts <= book.retry_budget:
             if attempts:
                 delay = book.backoff[min(attempts - 1, len(book.backoff) - 1)] if book.backoff else 0
@@ -212,30 +251,27 @@ class PlaybookRunner:
             attempts += 1
             try:
                 book.action(target, ctx)
+            except Exception as exc:
+                return self._uncertain(book, target, attempts, "action", exc)
+            try:
                 post = self._post(book, target, ctx)
-            except Exception as exc:  # class name only, never the message
-                last, post = type(exc).__name__, ["action_raised"]
+            except Exception as exc:
+                return self._uncertain(book, target, attempts, "post", exc)
             if not post:
                 self._fail[book.name] = 0
                 return self._finish(book.name, target, "recovered", attempts=attempts)
-            last = last or post
+            last = post
             if book.rollback is not None:
                 blocked = self._before_action(book, target, ctx, attempts, "rollback_pre")
                 if blocked is not None:
                     return blocked
                 try:
                     book.rollback(target, ctx)
-                    rolled = True
-                except Exception:
-                    rolled = False
-                if not rolled:
-                    rb_failed = True
-                    break
-        self._fail[book.name] = self._fail.get(book.name, 0) + 1
-        if self._fail[book.name] >= book.breaker_failures:
-            self._open_until[book.name] = self._clock() + book.breaker_cooldown
+                except Exception as exc:
+                    return self._uncertain(book, target, attempts, "rollback", exc)
+        self._note_failure(book)
         outcome = "rolled_back" if book.rollback is not None else "escalated"
-        if rb_failed or (book.rollback is not None and self._fail[book.name] >= book.breaker_failures):
+        if book.rollback is not None and self._fail[book.name] >= book.breaker_failures:
             outcome = "escalated"
         return self._finish(book.name, target, outcome, attempts=attempts, failed=last, phase="post")
 
