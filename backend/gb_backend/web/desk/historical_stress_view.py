@@ -79,6 +79,52 @@ function historicalThresholdEpisodes(r){
   ' · Grouped contiguous same-direction buckets only; not independently labelled market events or measured duration/latency.',
   rows,episode_count:e.episode_count};
 }
+function historicalWindowAgreement(r){
+ const unavailable=()=>({state:'unavailable',summary:'Joint 1m / 5m classification unavailable; no agreement inferred.',rows:[]});
+ const x=r?.window_agreement,keys=['normal','warning_up','warning_down','critical_up','critical_down','unavailable'];
+ const states=['normal','warning','critical','unavailable'],labels=['Normal','Warning ↑','Warning ↓','Critical ↑','Critical ↓','Unavailable'];
+ const severity=k=>k.split('_')[0],threshold=k=>['warning','critical'].includes(severity(k));
+ const partial=r?.state==='stored_with_gaps';
+ if(!x||x.scope!=='same_bucket_one_five_minute_classifications'||
+    ![true,false].includes(r?.coverage_verified)||r.coverage_verified===partial||
+    !['stored_with_gaps','stored_complete_grid'].includes(r?.state)||
+    x.state!==(partial?'observed_partial_grid':'observed_complete_grid')||
+    x.independent_market_events!==false||x.execution_eligible!==false||x.live!==false||
+    !r.window_counts||!r.primary_counts||r.expected_minutes!==375||x.classified_grid_buckets!==375)return unavailable();
+ const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=375;
+ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
+ const m=x.matrix;
+ if(!exact(m,keys)||!keys.every(a=>exact(m[a],keys)&&keys.every(b=>count(m[a][b])))||
+    !exact(r.window_counts,['1','5'])||!['1','5'].every(w=>exact(r.window_counts[w],states)&&states.every(k=>count(r.window_counts[w][k])))||
+    !exact(r.primary_counts,states)||!states.every(k=>count(r.primary_counts[k]))||!count(r.event_count))return unavailable();
+ if(!count(r.missing_minutes)||!count(r.observed_minutes)||r.missing_minutes+r.observed_minutes!==375||
+    (r.missing_minutes>0)!==partial||r.window_counts['1'].unavailable!==r.missing_minutes||
+    m.unavailable.unavailable!==r.missing_minutes||keys.filter(k=>k!=='unavailable').some(k=>m.unavailable[k]!==0))return unavailable();
+ let total=0,union=0,both=0,same=0,opposite=0,only1=0,only5=0,only1Qualified=0,only5Qualified=0,neither=0,gaps=0;
+ for(const a of keys)for(const b of keys){
+  const n=m[a][b],A=threshold(a),B=threshold(b);total+=n;
+  if(A||B)union+=n;
+  if(A&&B){both+=n;if(a.split('_')[1]===b.split('_')[1])same+=n;else opposite+=n;}
+  else if(A){if(b==='unavailable')only1+=n;else only1Qualified+=n;}
+  else if(B){if(a==='unavailable')only5+=n;else only5Qualified+=n;}
+  else if(a==='unavailable'||b==='unavailable')gaps+=n;
+  else neither+=n;
+ }
+ if(total!==375||union!==r.event_count||union!==r.primary_counts.warning+r.primary_counts.critical||
+    Object.values(r.primary_counts).reduce((a,b)=>a+b,0)!==375||
+    both+only1+only5+only1Qualified+only5Qualified+neither+gaps!==375)return unavailable();
+ for(const [axis,window] of [[0,'1'],[1,'5']])for(const st of states){
+  let margin=0;
+  for(const a of keys)for(const b of keys)if(severity([a,b][axis])===st)margin+=m[a][b];
+  if(margin!==r.window_counts[window][st])return unavailable();
+ }
+ return {state:x.state,summary:'Same-bucket threshold windows: '+same+' same direction, '+opposite+' opposing directions; '+
+  only1Qualified+' 1m only (5m normal), '+only5Qualified+' 5m only (1m normal); '+
+  only1+' 1m threshold / 5m unavailable, '+only5+' 5m threshold / 1m unavailable; '+
+  neither+' both normal, '+gaps+' no observed threshold with unavailable window. '+union+
+  ' distinct threshold buckets from 375 reviewed grid minutes. Concurrence is not independent market event evidence, accuracy or latency.',
+  rows:keys.map((a,i)=>[labels[i],...keys.map(b=>m[a][b])]),headers:['1m ↓ / 5m →',...labels]};
+}
 function historicalStressForm(prefix,request,context){
  const form=document.getElementById(prefix+'Form'),status=document.getElementById(prefix+'Status'),host=document.getElementById(prefix+'Result');
  let revision=0;
@@ -111,6 +157,9 @@ function historicalStressForm(prefix,request,context){
    if(r.window_counts&&r.primary_counts)table('Minute classifications',['Window',...states],
       [['Primary',...states.map(k=>r.primary_counts[k])],...['1','5'].map(w=>[w+' minute',...states.map(k=>r.window_counts[w][k])])]);
    const stamp=x=>new Date(x).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+   const agreement=historicalWindowAgreement(r);
+   append('p',agreement.summary);
+   if(agreement.rows.length)table('Same-minute 1m / 5m window classification matrix',agreement.headers,agreement.rows);
    const episodes=historicalThresholdEpisodes(r);
    append('p',episodes.summary);
    if(episodes.rows.length)table('Observed threshold-bucket runs · latest '+episodes.rows.length+' of '+episodes.episode_count,

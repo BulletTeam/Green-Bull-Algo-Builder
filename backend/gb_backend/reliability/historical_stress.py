@@ -25,6 +25,47 @@ def _counts():
 EPISODE_SCOPE="contiguous_primary_threshold_buckets_not_market_events"
 
 
+WINDOW_AGREEMENT_SCOPE="same_bucket_one_five_minute_classifications"
+WINDOW_CLASSES=("normal","warning_up","warning_down","critical_up","critical_down","unavailable")
+
+
+def _window_class(window):
+    if window is None or window["state"]=="unavailable":
+        return "unavailable"
+    if window["state"]=="normal":
+        return "normal"
+    classification=window["state"]+"_"+window["direction"]
+    if classification not in WINDOW_CLASSES:
+        raise ValueError("invalid replay window classification")
+    return classification
+
+
+def _window_agreement_unavailable():
+    return dict(state="unavailable",scope=WINDOW_AGREEMENT_SCOPE,matrix=None,
+                classified_grid_buckets=None,independent_market_events=False,
+                execution_eligible=False,live=False)
+
+
+def _window_agreement(matrix, windows, primary, *, partial):
+    """One cell per reviewed grid bucket, not two independent events."""
+    def severity(name):
+        return name.split("_",1)[0]
+    for index, key in enumerate(("1","5")):
+        for state in STATES:
+            total=sum(matrix[a][b] for a in WINDOW_CLASSES for b in WINDOW_CLASSES
+                      if severity((a,b)[index])==state)
+            if total!=windows[key][state]:
+                raise ValueError("historical window margin mismatch")
+    union=sum(matrix[a][b] for a in WINDOW_CLASSES for b in WINDOW_CLASSES
+              if any(severity(x) in ("warning","critical") for x in (a,b)))
+    if union!=primary["warning"]+primary["critical"]:
+        raise ValueError("historical threshold window union mismatch")
+    count=sum(sum(row.values()) for row in matrix.values())
+    return dict(state="observed_partial_grid" if partial else "observed_complete_grid",
+                scope=WINDOW_AGREEMENT_SCOPE,matrix=matrix,classified_grid_buckets=count,
+                independent_market_events=False,execution_eligible=False,live=False)
+
+
 def _episodes_unavailable(reason):
     return dict(state="unavailable",scope=EPISODE_SCOPE,reason=reason,
                 episode_count=None,threshold_bucket_count=None,episodes=[],
@@ -111,6 +152,7 @@ def _report(scope, rows, calendar, *, warning, critical):
         warning_pct=str(w), critical_pct=str(c), window_counts=None, primary_counts=None,
         events=[], event_count=0, diagnostic_events=[], diagnostic_event_count=0,
         threshold_episodes=_episodes_unavailable("calendar_scope_unavailable"),
+        window_agreement=_window_agreement_unavailable(),
         measurement_limits="No independently labelled events, tick arrival or depth/halt evidence; detection latency and false-positive rate are not measured.")
     if not reviewed:
         return dict(out,state="calendar_unreviewed")
@@ -126,18 +168,22 @@ def _report(scope, rows, calendar, *, warning, critical):
         return dict(out,state="unexpected_observations",threshold_episodes=_episodes_unavailable("unexpected_observations"))
     primary = _counts(); windows = {"1":_counts(),"5":_counts()}
     events=[]; diagnostics=[]; invalid=False; episode_samples=[]
+    agreement={a:dict.fromkeys(WINDOW_CLASSES,0) for a in WINDOW_CLASSES}
     for minute in range(base+555,base+930):
         stamp=minute*60000-19800000
         if minute not in by_minute:
             primary["unavailable"]+=1
             for counts in windows.values():counts["unavailable"]+=1
             episode_samples.append((stamp,"missing_bucket",None))
+            agreement["unavailable"]["unavailable"]+=1
             continue
         available = [by_minute[k] for k in range(minute-4,minute+1) if k in by_minute]
         r = evaluate(available,warning=w,critical=c)
         primary[r["state"]]+=1
         if r["state"]=="unavailable":invalid=True
-        seen={str(window["minutes"]):window["state"] for window in r["windows"]}
+        window_rows={str(window["minutes"]):window for window in r["windows"]}
+        seen={key:window["state"] for key,window in window_rows.items()}
+        agreement[_window_class(window_rows.get("1"))][_window_class(window_rows.get("5"))]+=1
         for key,counts in windows.items():counts[seen.get(key,"unavailable")]+=1
         diagnostics.extend(additional_alerts(r))
         event=None
@@ -153,7 +199,9 @@ def _report(scope, rows, calendar, *, warning, critical):
                 coverage_verified=not invalid and not out["missing_minutes"],primary_counts=primary,
                 window_counts=windows, events=events[-50:], event_count=len(events),
                 diagnostic_events=diagnostics[-50:], diagnostic_event_count=len(diagnostics),
-                threshold_episodes=threshold_episodes)
+                threshold_episodes=threshold_episodes,
+                window_agreement=_window_agreement_unavailable() if invalid or not rows else
+                _window_agreement(agreement,windows,primary,partial=bool(out["missing_minutes"])))
 
 
 def read_historical_stress(pool, body, *, today=None, warning=DEFAULT_WARNING, critical=DEFAULT_CRITICAL):
