@@ -1871,7 +1871,12 @@ def main():
         exercise_multicase_coordination_review(pools)
 
         from pg_workspace_ci import exercise_workspace
-        exercise_workspace(pools,directory)
+        quota_admin=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,
+            host="127.0.0.1",port=port,database="gb_core"),hide_parameters=True)
+        try:
+            exercise_workspace(pools,directory,quota_admin)
+        finally:
+            quota_admin.dispose()
         from pg_daily_portfolio_ci import exercise_daily_portfolio
         exercise_daily_portfolio(pools)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.
