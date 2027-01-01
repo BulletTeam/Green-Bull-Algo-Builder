@@ -198,6 +198,63 @@ class PartitionReadTests(unittest.TestCase):
         self.assertIsInstance(data["options"][0]["trade_day"],str)
         self.assertIsInstance(self.options[FIRST][0]["trade_day"],date)
 
+    def test_central_eligibility_releases_preliminary_rows_before_fresh_proof(self):
+        import weakref
+
+        # Track the actual lifetime of the preliminary read, including the
+        # final loop row. The separate proof can reread the same retained
+        # evidence but must not keep the first raw collection alive.
+        class TrackedList(list):
+            pass
+
+        class TrackedRow(dict):
+            pass
+
+        references=[]
+        def option_read(c,scope,first,last,*,reviewed_days,excluded=None,expiry_scope=None):
+            cs,rows=self.option_read(c,scope,first,last,reviewed_days=reviewed_days,
+                                     excluded={} if excluded is None else excluded,expiry_scope=expiry_scope)
+            if excluded is not None:return cs,rows
+            cs=TrackedList(TrackedRow(r) for r in cs)
+            rows=TrackedList(TrackedRow(r) for r in rows)
+            references.extend(weakref.ref(v) for v in [cs,rows,*cs,*rows])
+            return cs,rows
+
+        def spot_read(c,scope,first,last,*,reviewed_days,excluded=None):
+            return self.spot_read(c,scope,first,last,reviewed_days=reviewed_days,
+                                  excluded={} if excluded is None else excluded)
+
+        raw=dict(general=dict(chart="spot",tf=1,win_from="09:15",win_to="09:23",
+                 sqoff="09:24",capital=20000,lots=2,size_mode="fixed",max_lots=10,
+                 slip=0,brokerage=0,charges_pct=0,**{"from":BODY["first"],"to":BODY["last"]}),
+                 ind={},cases=[dict(on=True,name="Basket",trigger="time",entry_time="09:20",
+                 time_stop=2,basket={},legs=[dict(action="BUY",opt=side,strike=dict(mode="offset",off=0),
+                    sl=dict(mode="none"),tp=dict(mode="none")) for side in ("CE","PE")])])
+        saved=dict(strategy_id="saved-fixture",snapshot_hash="a"*64,instrument="N50",settings=raw)
+        original=h.run_saved_backtest
+        def proof(*args,**kwargs):
+            self.assertTrue(references)
+            self.assertEqual(sum(ref() is not None for ref in references),0,
+                             "preliminary option evidence retained during fresh proof")
+            return original(*args,**kwargs)
+
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=self.calendar), \
+             patch.object(h,"_spot_rows",side_effect=spot_read), \
+             patch.object(h,"_option_rows",side_effect=option_read), \
+             patch.object(h,"run_saved_backtest",side_effect=proof) as run:
+            preview=h.saved_backtest_availability(self.pool,saved,today=TODAY,archive_end=BODY["last"])
+            self.assertEqual(preview["state"],"verified")
+            self.assertEqual(preview["max_days"],3)
+            complete=h.saved_backtest_availability(self.pool,saved,today=TODAY,archive_end=BODY["last"],
+                         full_window_request=(3,preview["coverage_token"]))
+            candidate=complete.pop("_full_window_candidate")
+            self.assertEqual(complete,preview)
+            self.assertEqual(candidate["dataset"]["dataset_sha256"],preview["dataset_sha256"])
+            self.assertEqual(len(candidate["result"]["trades"]),3)
+            self.assertEqual(len(candidate["_completed_charts"]),6)
+            self.assertTrue(all(chart.get("spot") and chart.get("prem") for chart in candidate["_completed_charts"].values()))
+            self.assertEqual(run.call_count,2)
+
     def test_saved_route_partitions_31_day_window_and_keeps_exact_whole_receipt(self):
         early=FIRST-timedelta(days=28)
         long_body=dict(BODY,first=early.isoformat())
