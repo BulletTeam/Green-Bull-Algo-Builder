@@ -47,6 +47,7 @@ def upgrade():
         page_limit integer NOT NULL CHECK(page_limit BETWEEN 0 AND 8192),
         pending boolean NOT NULL,
         admitted boolean NOT NULL,
+        CHECK(pending OR reserved_bytes=charged_bytes),
         PRIMARY KEY(owner_id,run_id,attempt_id),
         FOREIGN KEY(owner_id,run_id,attempt_id)
             REFERENCES gb_private.backtest_paged_attempts(owner_id,run_id,attempt_id)
@@ -61,7 +62,9 @@ def upgrade():
     # Audit all previously retained attempts, including private abandoned
     # rows. row_security=off fails rather than silently counting a subset
     # if the migration principal cannot read the forced-RLS tables.
-    # No previous staged row or parent is modified.
+    # No previous staged row or parent is modified. Materialize the charge
+    # once: repeated pg_column_size evaluations can differ with physical
+    # varlena representations, but settled reservation must equal charge.
     op.execute("SET LOCAL row_security=off")
     op.execute("""INSERT INTO gb_private.backtest_paged_attempt_usage
         (owner_id,run_id,attempt_id,reserved_bytes,charged_bytes,pages,page_limit,pending,admitted)
@@ -69,7 +72,7 @@ def upgrade():
             SELECT owner_id,run_id,attempt_id,count(*) AS pages,
                 sum(4096::bigint+octet_length(payload)+gb_private.backtest_paged_json_charge(descriptor))::bigint AS bytes
             FROM gb_private.backtest_paged_pages GROUP BY owner_id,run_id,attempt_id
-        ), actual AS (
+        ), actual AS MATERIALIZED (
             SELECT a.owner_id,a.run_id,a.attempt_id,coalesce(p.pages,0) AS pages,
                 (c.attempt_id IS NULL) AS pending,
                 4096::bigint+gb_private.backtest_paged_json_charge(a.input_snapshot)
