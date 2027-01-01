@@ -1,0 +1,254 @@
+"""Read bounded partitions into ONE canonical historical engine input.
+
+This is the retained, read-only input stage for a future long-window Backtest.
+It is not a separate backtest engine and it is not a production route.  The
+existing aggregate option-row/identity limits still apply. A caller must not
+run each partition independently: recursive sources, selected expiry, sizing
+and report statistics all depend on the full chronological input.
+"""
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from gb_backend.database import builder_history as history
+from gb_backend.database.derivative_identity import verify_identity
+from gb_backend.database.derivative_plans import IST
+from gb_backend.database.pg_index_minutes import EPOCH, INSTRUMENTS, SOURCE, UPSTOX_SOURCE
+from gb_backend.database.reference_plans import canonical
+
+
+MAX_WINDOW_DAYS = 732  # At most two years of calendar planning, including leap days.
+
+
+def plan_history_windows(body, today, *, partition_days=history.MAX_DAYS):
+    """Exact, adjacent, inclusive calendar partitions, independent of market holidays."""
+    if (type(body) is not dict or set(body) != {"instrument", "first", "last"}
+            or type(body["instrument"]) is not str or body["instrument"] not in INSTRUMENTS):
+        raise ValueError("invalid historical dataset scope")
+    if (type(today) is not date or type(partition_days) is not int
+            or not 1 <= partition_days <= history.MAX_DAYS):
+        raise ValueError("invalid historical partition bounds")
+    if not all(type(body[k]) is str for k in ("first", "last")):
+        raise ValueError("invalid archive date scope")
+    first, last = (date.fromisoformat(body[k]) for k in ("first", "last"))
+    if ((first.isoformat(), last.isoformat()) != (body["first"], body["last"])
+            or not date(1990, 1, 1) <= first <= last < today
+            or (last - first).days + 1 > MAX_WINDOW_DAYS):
+        raise ValueError("choose a completed historical window within two years")
+    windows = []
+    start = first
+    while start <= last:
+        stop = min(last, start + timedelta(days=partition_days - 1))
+        windows.append((start, stop))
+        start = stop + timedelta(days=1)
+    return tuple(windows)
+
+
+def _partition_days(windows, reviewed):
+    return [(a, b, {day for day in reviewed if a <= day <= b})
+            for a, b in windows]
+
+
+def _validate_excluded(excluded, days):
+    if type(excluded) is not dict or any(
+            key not in days or type(value) is not int or value <= 0
+            for key, value in excluded.items()):
+        raise ValueError("invalid excluded session evidence")
+
+
+def _expected_minutes(days):
+    for day in sorted(days):
+        opening = (day - EPOCH).days * 1440 + 555
+        yield from range(opening, opening + 375)
+
+
+def read_partitioned_saved_history(pool, body, *, today=None,
+                                   partition_days=history.MAX_DAYS):
+    """Assemble exact reviewed archive observations under ONE repeatable snapshot.
+
+    Use the existing calendar/spot/option reader and canonical receipt. Every
+    partition uses the global expiry horizon (not its local end date) and a
+    single source is required across the entire window. We do not sum
+    independent backtests or change the old route's 31-day cap.
+
+    Aggregate limits deliberately remain those of the existing in-memory
+    option reader; excess data fails closed, pending a bounded lazy-contract
+    engine and paginated report implementation. No provider request, local
+    archive, private archive or production DB mutation is performed here.
+    """
+    from gb_backend.database.market_inspector import calendar_rows, INDEX_SEGMENTS
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+
+    today = today or datetime.now(IST).date()
+    windows = plan_history_windows(body, today, partition_days=partition_days)
+    if pool is None or pool.service != "reader":
+        raise ValueError("market reader required")
+    first, last = windows[0][0], windows[-1][1]
+    scope = dict(body, spot_source=None, option_archive="upstox_option")
+    witness, reviewed, gaps = {}, set(), []
+
+    def unavailable(reason, *, details=None):
+        return None, dict(scope=scope.copy(), state="history_unavailable",
+                          reason=reason, gaps=gaps.copy(), spot_rows=0, option_rows=0,
+                          source_policy="one_complete_spot_archive",
+                          coverage_verified=False, calendar_verified=False,
+                          execution_eligible=False, live=False,
+                          **({"partition_detail": details} if details is not None else {}))
+
+    with pool.transaction() as connection:
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        calendar = calendar_rows(connection, body["first"], body["last"])
+        segment = INDEX_SEGMENTS[scope["instrument"]]
+        for a, b in windows:
+            day = a
+            while day <= b:
+                stamp = day.isoformat()
+                eq = reviewed_calendar_day(calendar, segment, stamp)
+                fno = reviewed_calendar_day(calendar, segment.replace("_EQ", "_FNO"), stamp)
+                witness[stamp] = [eq.get("evidence_digest"), fno.get("evidence_digest")]
+                states = (eq["status"], fno["status"])
+                if states == ("closed", "closed"):
+                    pass
+                elif "unknown" in states:
+                    gaps.append(dict(date=stamp, reason="reviewed_calendar_unavailable"))
+                elif states != ("open", "open") or not all(
+                        history._nominal_span(row["spans"]) for row in (eq, fno)):
+                    gaps.append(dict(date=stamp, reason="unsupported_or_conflicting_session"))
+                else:
+                    reviewed.add(day)
+                day += timedelta(days=1)
+        if gaps:
+            return unavailable("calendar_unavailable")
+        if not reviewed:
+            return unavailable("no_reviewed_open_sessions")
+        partitions = _partition_days(windows, reviewed)
+
+        # Select one complete source for the whole interval. Never take an
+        # Upstox prefix and a different source's suffix.
+        best_missing = None
+        spot_excluded = {}
+        for source in (UPSTOX_SOURCE, SOURCE):
+            rows, excluded, missing = [], {}, []
+            for a, b, days in partitions:
+                if not days:
+                    continue
+                expected = list(_expected_minutes(days))
+                part_excluded = {}
+                try:
+                    part = history._spot_rows(
+                        connection, dict(scope, spot_source=source), a, b,
+                        reviewed_days=days, excluded=part_excluded)
+                    _validate_excluded(part_excluded, {d.isoformat() for d in days})
+                    seen = [r["minute"] for r in part]
+                    if (any(type(m) is not int for m in seen)
+                            or len(set(seen)) != len(seen) or seen != sorted(seen)
+                            or not set(seen).issubset(expected)):
+                        raise ValueError("invalid partition spot identity")
+                    absent = sorted(set(expected) - set(seen))
+                except (ValueError, KeyError, TypeError):
+                    absent = expected
+                    part, part_excluded = [], {}
+                if absent:
+                    missing.extend(absent)
+                else:
+                    rows.extend(part)
+                    excluded.update(part_excluded)
+            if not missing:
+                scope["spot_source"] = source
+                spot, spot_excluded = rows, excluded
+                break
+            if best_missing is None or len(missing) < len(best_missing):
+                best_missing = missing
+        else:
+            counts = {}
+            for minute in best_missing:
+                day = (EPOCH + timedelta(days=minute // 1440)).isoformat()
+                counts[day] = counts.get(day, 0) + 1
+            gaps.extend(dict(date=day, reason="missing_archived_spot_minutes", missing_minutes=n)
+                        for day, n in sorted(counts.items()))
+            return unavailable("history_unavailable")
+
+        # Per-read cap and whole-window cap are distinct. The original SQL
+        # limit counts raw rows, including audited out-of-session exclusions;
+        # keep that same aggregate limit and never publish partial history.
+        contracts_by_id, key_ids = {}, {}
+        options, excluded, raw_option_rows = [], {}, 0
+        for _, _, days in partitions:
+            if not days:
+                continue
+            part_excluded = {}
+            try:
+                # Keep first/last GLOBAL; reviewed_days narrows actual
+                # observations while expiry selection sees the same horizon
+                # that the monolithic reader and shared engine would see.
+                contracts, part = history._option_rows(
+                    connection, scope, first, last,
+                    reviewed_days=days, excluded=part_excluded)
+                _validate_excluded(part_excluded, {d.isoformat() for d in days})
+                raw_option_rows += len(part) + sum(part_excluded.values())
+                if raw_option_rows > history.MAX_OPTION_ROWS:
+                    return unavailable("partition_aggregate_option_budget_exceeded")
+                if len(contracts) > history.MAX_CONTRACTS:
+                    return unavailable("partition_contract_budget_exceeded")
+                part_ids = set()
+                for contract in contracts:
+                    verify_identity(contract)
+                    identity = contract["series_id"]
+                    key = (contract["expiry"], contract["option_type"], Decimal(contract["strike"]))
+                    if (contract["underlying"] != scope["instrument"]
+                            or contract["archive"] != "upstox_option"
+                            or identity in part_ids
+                            or (identity in contracts_by_id and
+                                canonical(contracts_by_id[identity]) != canonical(contract))
+                            or (key in key_ids and key_ids[key] != identity)):
+                        raise ValueError("ambiguous retained option identity for Builder strike key")
+                    part_ids.add(identity)
+                    contracts_by_id[identity] = contract
+                    key_ids[key] = identity
+                if len(contracts_by_id) > history.MAX_CONTRACTS:
+                    return unavailable("partition_aggregate_contract_budget_exceeded")
+
+                seen, present = set(), set()
+                previous = None
+                for row in part:
+                    ts, day, identity = row["ts"], row["trade_day"], row["series_id"]
+                    if (type(ts) is not int or type(day) is not date or identity not in part_ids
+                            or day not in days or type(row["revision_epoch"]) is not int
+                            or row["revision_epoch"] != 0):
+                        raise ValueError("unsupported exact archived option observation")
+                    at = datetime.fromtimestamp(ts, IST)
+                    pair = (identity, ts)
+                    if (at.date() != day or at.second or at.microsecond
+                            or not 555 <= at.hour * 60 + at.minute < 930
+                            or pair in seen or (previous is not None and previous >= pair)):
+                        raise ValueError("unsupported exact archived option observation")
+                    seen.add(pair)
+                    present.add(day)
+                    previous = pair
+                if days - present:
+                    gaps.extend(dict(date=day.isoformat(), reason="missing_exact_archived_options")
+                                for day in sorted(days - present))
+                    return unavailable("history_unavailable")
+                options.extend(part)
+                excluded.update(part_excluded)
+            except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
+                gaps.extend(dict(date=day.isoformat(), reason="unsupported_archived_option_evidence")
+                            for day in sorted(days))
+                return unavailable("history_unavailable")
+
+        retained = {r["series_id"] for r in options}
+        contracts = sorted((r for identity, r in contracts_by_id.items() if identity in retained),
+                           key=lambda r: (r["expiry"], r["option_type"],
+                                          Decimal(r["strike"]), r["series_id"]))
+        # SQL monolithic order is by series then timestamp/revision, not by
+        # date partition. Canonicalize once so the whole-scope digest is
+        # independent of partition layout. No changes to the input price math.
+        options.sort(key=lambda r: (r["series_id"], r["ts"], r["revision_epoch"]))
+        data, receipt = history._dataset_receipt(
+            scope, spot, contracts, options, calendar_verified=True,
+            source_policy="one_complete_spot_archive",
+            reviewed_open_dates=sorted(d.isoformat() for d in reviewed),
+            calendar_evidence=witness, reviewed_spot_minutes=len(spot),
+            excluded_outside_reviewed_session=excluded,
+            **({"excluded_spot_outside_reviewed_session": spot_excluded} if spot_excluded else {}),
+            gaps=[])
+    return data, receipt
