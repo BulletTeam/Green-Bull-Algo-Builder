@@ -18,6 +18,7 @@ from gb_backend.web.desk.lab_tools import JS as tools_js
 from gb_backend.web.desk.lab_market_workbench import JS as chart_js
 from gb_backend.web.desk.lab_sheet_return_workbench import JS as return_js
 from gb_backend.web.desk.lab_sheet_measure_workbench import JS as measure_js
+from gb_backend.web.desk.lab_typed_series_pivot import JS as pivot_js
 
 HARNESS=r'''
 const assert=require('node:assert/strict'),crypto=require('node:crypto').webcrypto;
@@ -44,7 +45,7 @@ const labTable=(h,headers,rows)=>h.append(node('table',JSON.stringify([headers,r
 
 const calls=[],sheet={id:'1b111111-1111-4111-8111-111111111111',tool:'sheet',cells:{...fixture.cells},sheet_pins:[...fixture.ids]};
 const ctx={kind:'options',members:[],draft:{underlying:'NIFTY'},strategy:null},l={...ctx,panels:[sheet]};
-const dockCurrent=()=>l,dockPanelContext=(p,l)=>ctx,dockTypedPivotViews=new Set();
+const dockCurrent=()=>l,dockPanelContext=(p,l)=>ctx;
 let hold=false,resume=null;
 const api=async(path,body)=>{
  calls.push([path,body]);
@@ -153,7 +154,7 @@ class ModelIvSeriesTests(TestCase):
         digest_source=return_js[return_js.index("const dockSheetReturnSHA="):return_js.index("function dockSheetReturnSpec(")]+return_js[return_js.index("async function dockSheetReturnDigest("):return_js.index("function dockSheetReturnProject(")]
         raw_hash=measure_js[measure_js.index("async function dockSheetMeasureRawHash("):measure_js.index("function dockSheetMeasureLossless(")]
         renderer=chart_js[chart_js.index("function dockChartNumeric("):chart_js.index("function dockEquation(")]
-        script="const fixture="+json.dumps(f,ensure_ascii=False)+";"+HARNESS+canonical_source+digest_source+raw_hash+renderer+iv_js+CHECKS
+        script="const fixture="+json.dumps(f,ensure_ascii=False)+";"+HARNESS+canonical_source+digest_source+raw_hash+renderer+pivot_js+iv_js+CHECKS
         proc=run(["node","-"],input=script,text=True,capture_output=True,timeout=40)
         self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
         self.assertIn("PINNED MODEL IV SERIES PASS",proc.stdout)
