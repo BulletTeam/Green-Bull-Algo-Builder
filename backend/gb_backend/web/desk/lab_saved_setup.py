@@ -25,7 +25,10 @@ function dockSavedSetupReviewedItem(list,review,ref){
     matches[0].instrument!==review.instrument||!Number.isSafeInteger(review.timeframe)||review.timeframe<1||review.timeframe>75||375%review.timeframe||
     !Array.isArray(review.cases)||!review.cases.length||
     review.cases.some((c,i)=>!c||c.case_index!==i||typeof c.enabled!=='boolean'||typeof c.trigger!=='string'||
-      !Number.isSafeInteger(c.entry_conditions)||c.entry_conditions<0||!Array.isArray(c.legs)))
+      !Number.isSafeInteger(c.entry_conditions)||c.entry_conditions<0||!Array.isArray(c.legs)||
+      !Array.isArray(c.entry_research_conditions)||c.entry_research_conditions.length>16||
+      c.entry_research_conditions.some(row=>!row||typeof row.on!=='boolean')||
+      c.entry_research_conditions.filter(row=>row.on).length!==c.entry_conditions))
   throw Error('This exact saved revision is not available for the retained index setup adapter.');
  const item=matches[0],secondary=item.secondary_index==null||item.secondary_index===''?null:item.secondary_index;
  if(secondary!==null&&(!dockSavedSetupIndices.includes(secondary)||secondary===item.instrument))
@@ -84,6 +87,16 @@ function dockSetupLegEvidence(r,d,c,definition,reviewed=null){
  }
  return rows;
 }
+// The review and research receipt serialize the same normalized rule slots.
+ // Compare the complete ordered definitions, including disabled slots and
+ // explicit grouping/formula operands. Object property order is not a rule.
+function dockSetupRuleEqual(a,b){
+ if(a===b)return true;
+ if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ if(Array.isArray(a))return a.length===b.length&&a.every((x,i)=>dockSetupRuleEqual(x,b[i]));
+ const keys=Object.keys(a);
+ return keys.length===Object.keys(b).length&&keys.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&dockSetupRuleEqual(a[k],b[k]));
+}
 function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_spot',context=null){
  // Shared existing Screener receipt validator; no separate quantity or signal math.
  if(!DOCK_SETUP_ARCHIVES.includes(source)||!dockSavedSetupContextRange(first,last,context)||
@@ -100,7 +113,8 @@ function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_s
   const expected=review.cases[i];
   if(typeof c.name!=='string'||c.name.length>100||c.enabled!==expected.enabled||c.trigger!==expected.trigger||
      !Array.isArray(c.entry_conditions)||c.entry_conditions.length>16||c.entry_conditions.some(x=>!x||typeof x.on!=='boolean')||
-     c.entry_conditions.filter(x=>x.on).length!==expected.entry_conditions||!Array.isArray(c.legs)||c.legs.length!==expected.legs.length||
+     c.entry_conditions.filter(x=>x.on).length!==expected.entry_conditions||
+     !Array.isArray(expected.entry_research_conditions)||!dockSetupRuleEqual(c.entry_conditions,expected.entry_research_conditions)||!Array.isArray(c.legs)||c.legs.length!==expected.legs.length||
      c.legs.some((leg,j)=>!dockSetupSameLeg(leg,expected.legs[j])))return false;
  }
  for(const d of r.days)for(const c of d.cases){
