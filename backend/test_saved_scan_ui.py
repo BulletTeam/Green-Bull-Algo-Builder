@@ -12,8 +12,9 @@ const assert=require('node:assert/strict');
 const fields=new Map();
 class Element{
  constructor(tag,text=''){this.tag=tag;this.textContent=text;this.value='';this.children=[];this.style={};}
- append(...elements){this.children.push(...elements);}
- replaceChildren(...elements){this.children=elements;}
+ append(...elements){if(this.tag==='scanHistoryDay'&&!this.children.length&&elements.length)this.value=elements[0].value;this.children.push(...elements);}
+ prepend(...elements){this.children.unshift(...elements);}
+ replaceChildren(...elements){this.children=elements;if(this.tag==='scanHistoryDay')this.value='';}
  setAttribute(){}
  createTHead(){return new Element('thead');}
  createTBody(){return new Element('tbody');}
@@ -26,7 +27,7 @@ let epoch=1;const scanRowActions=[];const labTable=()=>{};
 const originalName='A'.repeat(100);
 const criteria={exchange:'NSE',as_of:null,filters:{group:'all',children:[{left:{field:'close',offset:0},op:'gt',right:{number:'100'}}]},view:{tags:['Momentum'],columns:['symbol','state','close','change_pct','volume','day'],sort:'symbol',state:'match'},timeframe:'daily',symbols:[]};
 const items=[{name:originalName,scan_id:'original',criteria:structuredClone(criteria),digest:'orig',created_at:'fixture'}],calls=[];
-let pendingSave=null,releaseSave=null;
+let pendingSave=null,releaseSave=null,rewriteScope=x=>x,rewriteHistoryPage=x=>x;
 async function api(path,body){
  calls.push({path,body:structuredClone(body)});
  if(path.endsWith('/library'))return {items:structuredClone(items)};
@@ -38,13 +39,24 @@ async function api(path,body){
   return result;
  }
  if(path.endsWith('/run')){
-  const scope=body.criteria??items.find(x=>x.scan_id===body.scan_id).criteria;
+  const scope=rewriteScope(structuredClone(body.criteria??items.find(x=>x.scan_id===body.scan_id).criteria));
   const n=body.after?50:0,uid=i=>'00000000-0000-0000-0000-'+String(i).padStart(12,'0');
   return {live:false,execution_eligible:false,criteria:scope,timeframe:'daily',source:'stored_yahoo_daily',missing_catalog_symbols:[],
    items:Array.from({length:50},(_,i)=>({symbol:'FIX'+(n+i+1),instrument_id:uid(n+i+1),exchange:'NSE',observation_sha256:'c'.repeat(64),state:'unknown',conditions:[],observations:0,day:null,fetched_at:null})),
    next:body.after?null:uid(50),criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),scanned:50,counts:{match:0,no_match:0,unknown:50},as_of_cutoff_exclusive:'2026-12-23'};
  }
- if(path.endsWith('/history'))return {live:false,execution_eligible:false,criteria:body.criteria,days:[],criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),window_start:'2026-12-01',window_end:'2026-12-02',range_end:'2026-12-02',method:'fixture',next:null,next_start:null};
+ if(path.endsWith('/history')){
+  const scope=rewriteScope(structuredClone(body.criteria??items.find(x=>x.scan_id===body.scan_id).criteria));
+  const days=['2026-12-01','2026-12-02'].map((cutoff,i)=>({
+   criteria:rewriteHistoryPage({...structuredClone(scope),as_of:cutoff},i),criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),
+   live:false,execution_eligible:false,source:'stored_yahoo_daily',timeframe:'daily',as_of_cutoff_exclusive:i?'2026-12-03':'2026-12-02',
+   cutoff_day:cutoff,missing_catalog_symbols:[],next:null,scanned:1,counts:{match:0,no_match:0,unknown:1},
+   coverage:{observed_on_cutoff:0,older_observation:0,unavailable:1,matched_on_cutoff:0,matched_older:0},
+   transition_counts:{new_observation_match:0,continuing_match:0,prior_unknown_match:0,older_match:0,no_match:0,unknown:1},
+   items:[{symbol:'FIX1',instrument_id:'00000000-0000-0000-0000-000000000001',exchange:'NSE',observation_sha256:'c'.repeat(64),state:'unknown',conditions:[],observations:0,day:null,fetched_at:null,transition:{state:'unknown',prior_conditions:[]}}]
+  }));
+  return {live:false,execution_eligible:false,criteria:scope,days,criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),window_start:body.start,window_end:body.end,range_end:body.end,method:'fixture',next:null,next_start:null};
+ }
  if(path.endsWith('/archive'))return {};
  throw Error(path);
 }
@@ -68,6 +80,30 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
  assert.equal(scanRequest().scan_id,'original');
  await runScan();
  assert.equal(latest('/run').scan_id,'original');
+ assert.equal($('scanEvidence').disabled,false);
+ // The first response may have valid-looking hashes, same date, source and
+ // universe but opposite immutable filters. It must not become exportable.
+ rewriteScope=x=>{x.filters.children[0].op='lt';return x;};
+ await runScan();assert.equal(scanPage,null);assert.equal($('scanEvidence').disabled,true);
+ assert.equal($('scanXLSX').disabled,true);assert.match($('scanStatus').textContent,/mismatched receipt/);
+ rewriteScope=x=>{x.view.tags=['Different'];return x;};
+ await runScan();assert.equal(scanPage,null);assert.equal($('scanCSV').disabled,true);
+ // JSON object key order alone is not revision identity.
+ const reorder=x=>Array.isArray(x)?x.map(reorder):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).reverse().map(([k,v])=>[k,reorder(v)])):x;
+ rewriteScope=reorder;await runScan();assert.equal($('scanEvidence').disabled,false);
+ rewriteScope=x=>x;
+ $('scanHistoryStart').value='2026-12-01';$('scanHistoryEnd').value='2026-12-02';
+ await runScanHistory();assert.equal(latest('/history').scan_id,'original');assert.equal($('scanHistoryEvidence').disabled,false);
+ rewriteHistoryPage=(x,i)=>{if(i===1)x.filters.children[0].op='lt';return x;};
+ await runScanHistory();assert.equal(scanHistory,null);assert.equal($('scanHistoryEvidence').disabled,true);
+ assert.match($('scanHistoryStatus').textContent,/mismatched receipt/);
+ rewriteHistoryPage=x=>x;rewriteScope=x=>{x.view.state='all';return x;};
+ await runScanHistory();assert.equal(scanHistory,null);assert.equal($('scanHistoryEvidence').disabled,true);
+ rewriteScope=x=>x;await runScan();assert.equal($('scanEvidence').disabled,false);
+ const retained=scanPage;rewriteScope=x=>{x.filters.children[0].op='lt';return x;};
+ await runScan(retained.next);assert.equal(scanPage,retained);assert.match($('scanStatus').textContent,/Next page unavailable/);
+ assert.equal($('scanEvidence').disabled,false); // retained exact prior only
+ rewriteScope=x=>x;
  $('scanTags').value='Momentum, Swing';
  $('scanSort').value='close';$('scanState').value='all';
  scanColumns=scanColumns.filter(key=>key!=='volume');
@@ -94,6 +130,9 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
  rowButton('Load saved scan').onclick();
  assert.equal(scanRequest().scan_id,'original');
  assert.equal($('scanTags').value,'Momentum');
+ const oldRequest=scanRequest(),expiredLoad=rowButton('Load saved scan');
+ epoch++;assert.equal(scanScope(oldRequest),null);clearScan();expiredLoad.onclick();
+ assert.equal(scanSaved,null);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         source = SCAN_JS.removesuffix(setup_scan_view.JS)
