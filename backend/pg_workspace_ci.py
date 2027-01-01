@@ -562,6 +562,8 @@ def exercise_workspace(pools,directory):
         exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
         from test_completed_backtest_pg import exercise_completed_backtest
         exercise_completed_backtest(auth,pools["reader"],post,a,b,client)
+        from test_paged_backtest_pg import exercise_paged_backtest
+        exercise_paged_backtest(auth,a,b)
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"
