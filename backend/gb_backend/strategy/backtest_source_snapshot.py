@@ -200,18 +200,15 @@ def load_current_source_snapshot(reader,workspace,owner,receipt,binding,engine,*
         max_rows=max_rows,max_series=max_series,max_payload_bytes=max_payload_bytes)
 
 
-def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_end,
-                                full_window_request=None,retain_completed=None,long_policy=None):
-    """Internal fixed complete central window; reuse exact existing evaluator.
+def snapshot_coverage_contract(owner,saved,prepared,*,archive_end,long_policy=None,explicit_scope=None):
+    """Exact metadata-only central source/coverage contract, no evaluator.
 
-    Unlike ordinary coverage discovery, this narrow experiment requires the
-    exact checked window to equal a prepared fully reviewed archive, with
-    open endpoints. A missing edge, subset, implicit moving cutoff or private
-    source is not substituted with a different token/model.
+    Default warm saved Backtest retains its old derived cutoff and open-edge
+    requirement. Only explicitly trusted long-job scope admits fully
+    reviewed closed endpoints, without trimming or inventing sessions.
     """
     from datetime import datetime,timedelta
     from desk_auth import Denied
-    import sys
     if type(prepared) is not PreparedSourceSnapshot or type(archive_end) is not str:
         raise ValueError("explicit prepared central Backtest cutoff required")
     today=datetime.now(builder_history.IST).date()
@@ -230,9 +227,18 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
         calendar_cap=long_policy.input.calendar_days
         max_rows,max_series=long_policy.input.max_raw_option_rows,long_policy.input.max_series
         max_payload=long_policy.max_model_payload_bytes
-    first=cutoff-timedelta(days=calendar_cap-1)
-    if lower is not None:first=max(first,lower)
-    scope=dict(instrument=saved["instrument"],first=first.isoformat(),last=archive_end)
+    if explicit_scope is None:
+        first=cutoff-timedelta(days=calendar_cap-1)
+        if lower is not None:first=max(first,lower)
+        scope=dict(instrument=saved["instrument"],first=first.isoformat(),last=archive_end)
+    else:
+        if long_policy is None:
+            raise ValueError("explicit long window requires trusted long policy")
+        scope=_scope(explicit_scope)
+        first,last=authority._scope(scope["instrument"],scope["first"],scope["last"])
+        if (scope["instrument"]!=saved["instrument"] or last!=cutoff or
+                (last-first).days>=calendar_cap or (lower and first<lower) or (upper and last>upper)):
+            raise Denied("archive_coverage_changed")
     receipt,binding=prepared.receipt,prepared.binding
     manifest=prepared.published.manifest
     if ((long_policy is None and "long_input_policy" in receipt) or
@@ -243,10 +249,24 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
     codec.encode_model_snapshot(manifest,receipt,binding)
     generation=_generation(receipt,binding)
     reviewed=receipt["reviewed_open_dates"]
+    if explicit_scope is not None:
+        # Every calendar date, including reviewed closed endpoints, must
+        # carry exact EQ/FNO receipt evidence. Do not silently trim a job.
+        evidence=receipt.get("calendar_evidence")
+        expected_dates={(first+timedelta(days=i)).isoformat() for i in range((cutoff-first).days+1)}
+        authority._validate_expected(generation)
+        if (receipt.get("calendar_verified") is not True or receipt.get("gaps")!=[]
+                or type(evidence) is not dict or set(evidence)!=expected_dates
+                or any(type(v) not in (list,tuple) or len(v)!=2 or
+                       not all(codec._hash_valid(x) for x in v) for v in evidence.values())
+                or type(reviewed) is not list or not reviewed
+                or reviewed!=sorted(set(reviewed)) or not set(reviewed).issubset(expected_dates)
+                or any(receipt.get("scope",{}).get(k)!=v for k,v in scope.items())):
+            raise Denied("archive_coverage_changed")
     if (any(binding.get(k)!=v for k,v in scope.items()) or
             binding.get("owner_id")!=str(owner) or binding.get("strategy_id")!=saved["strategy_id"] or
             binding.get("snapshot_hash")!=saved["snapshot_hash"] or
-            reviewed[0]!=scope["first"] or reviewed[-1]!=scope["last"] or
+            (explicit_scope is None and (reviewed[0]!=scope["first"] or reviewed[-1]!=scope["last"])) or
             not 1<=len(reviewed)<=calendar_cap or
             receipt["option_rows"]>max_rows or receipt["option_contracts"]>max_series):
         raise Denied("archive_coverage_changed")
@@ -262,6 +282,20 @@ def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_
         model_sha256=manifest.model_sha256,engine_sha256=binding["engine_sha256"])
     if long_policy is not None:coverage["long_policy"]=long_policy.receipt()
     coverage["coverage_token"]=builder_history.digest(coverage)
+    return coverage,scope,reviewed,(max_rows,max_series,max_payload),today
+
+
+def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_end,
+                                full_window_request=None,retain_completed=None,long_policy=None,
+                                explicit_scope=None):
+    """Use exact checked metadata, then run the existing evaluator once."""
+    from desk_auth import Denied
+    import sys
+    coverage,scope,reviewed,limits,today=snapshot_coverage_contract(owner,saved,prepared,
+        archive_end=archive_end,long_policy=long_policy,explicit_scope=explicit_scope)
+    max_rows,max_series,max_payload=limits
+    receipt,binding=prepared.receipt,prepared.binding
+    generation=_generation(receipt,binding)
     if full_window_request is not None:
         days,token=full_window_request
         if days>len(reviewed):raise Denied("backtest_duration_exceeds_archive")

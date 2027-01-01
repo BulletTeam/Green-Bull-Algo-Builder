@@ -14,6 +14,9 @@ GB_PG_LOCAL_SYSTEM_ID=<fresh pg_control system identifier>. No other databases,
 non-built-in roles or client sessions may exist. The connected server must
 match the local directory, PG18 and exact system identifier before any write.
 No production host/profile, no broker or provider calls, no automatic trigger.
+Optional GB_LONG_BACKTEST_BENCHMARK_PROFILE=bounded-35d exercises the same
+actual source/receipt/model path across >31 days and >250,000 rows with a
+smaller fixed synthetic archive. Default wide-731d is unchanged.
 The ordinary CI does not execute this workload. The cold source run alone is
 minutes; allow enough time and memory/storage on the disposable runner.
 """
@@ -80,10 +83,26 @@ def verify_local_cluster(admin,identity):
         raise SystemExit("Connected server is not the exact fresh local disposable cluster")
 
 
+def benchmark_profile(name=None):
+    """Fixed synthetic scope profiles; never a production admission policy."""
+    name="wide-731d" if name is None else name
+    if name=="wide-731d":
+        return dict(name=name,days=731,open_days=523,spot_rows=196125,
+                    option_rows=5491500,contracts=1484,
+                    capacity=(732,7,6000000,1600,512*1024*1024,128*1024*1024,732*375))
+    if name=="bounded-35d":
+        # 25 weekday sessions × 28 contracts × 375 exact observations,
+        # crossing both the legacy calendar and aggregate raw row caps.
+        return dict(name=name,days=35,open_days=25,spot_rows=9375,
+                    option_rows=262500,contracts=98,
+                    capacity=(35,7,300000,100,32*1024*1024,16*1024*1024,35*375))
+    raise SystemExit("Unknown disposable long benchmark profile")
+
+
 def marker(stage,**kw):
     print(json.dumps(dict(stage=stage,maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**kw)),flush=True)
 
-def exercise(pools,admin):
+def exercise(pools,admin,sample):
     import numpy as np
     from test_backtest_model_archive import model_fixture,fixture_settings,gb
     from test_derivative_archive import URL
@@ -97,10 +116,12 @@ def exercise(pools,admin):
     from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
     from gb_backend.database.reference_plans import canonical
     gb.BASE_TF=1
-    D,days,scope=model_fixture(True,731,8*1024*1024)
+    D,days,scope=model_fixture(True,sample['days'],8*1024*1024)
     scope=dict(scope,instrument="N50")
     opens=set(days);first,last=map(date.fromisoformat,(scope["first"],scope["last"]))
+    assert len(days)==sample['open_days'] and len(D.t)==sample['spot_rows'] and len(D.opt)==sample['contracts']
     ingest,reader=pools["ingest"],pools["reader"]
+    marker('profile',**sample)
     def amount(x):return int(round(float(x)*100))
     def count(x):return int(x) if np.isfinite(x) else None
     def wall(d):return (d-spot.EPOCH).days*1440
@@ -130,7 +151,7 @@ def exercise(pools,admin):
         ex,right,strike=key; expiry=gb.day_str(ex)
         identities[key]=(n,upstox_option_identity(f"NSE_FO|long_fixture_{expiry}_{right}_{strike:g}",
             "N50",expiry,str(strike),right,1,D.opt_contract_lot[key],"SYNTH "+right))
-    expected=hashlib.sha256();rows=batches=0
+    expected=hashlib.sha256();rows=batches=series_done=0
     def content(sid,r,digest):
         vals=[sid,r["ts"],r["revision_epoch"],str(r["trade_day"]),*[amount(r[k]) for k in ("open","high","low","close")],
               r["volume"],r["oi"],r["volume_zero_ambiguous"],r["oi_zero_ambiguous"],digest]
@@ -155,23 +176,27 @@ def exercise(pools,admin):
             rows+=len(observations);batches+=1
         # Legacy archive's raw zero liquidity is not known zero.
         vol[vol==0]=np.nan;oi[oi==0]=np.nan
-    assert rows==5491500 and len(identities)==1484 and len(D.t)==196125
+        series_done+=1
+        if series_done%25==0 or series_done==sample['contracts']:
+            marker('option_seed_progress',seconds=time.perf_counter()-start,rows=rows,batches=batches,
+                series=series_done,total_series=sample['contracts'])
+    assert rows==sample['option_rows'] and len(identities)==sample['contracts'] and len(D.t)==sample['spot_rows']
     expected_model=gb.replay_dataset_digest(D)
     expected_report=gb.backtest(D,fixture_settings(scope))
     expected_report_sha=hashlib.sha256(canonical(gb.clean(expected_report)).encode()).hexdigest()
-    assert len(expected_report["trades"])==523 and all(len(t["legs"])==4 for t in expected_report["trades"])
+    assert len(expected_report["trades"])==sample["open_days"] and all(len(t["legs"])==4 for t in expected_report["trades"])
     assert expected_report["stats"]["all"]["net"]!=0 and not any(expected_report["meta"]["skipped"].values())
     expected_chart_sha=[hashlib.sha256(canonical(gb.completed_backtest_charts(D,fixture_settings(scope),dict(trades=[expected_report["trades"][i]]))).encode()).hexdigest() for i in (0,-1)]
     del expected_report
     marker("option_seed",seconds=time.perf_counter()-start,rows=rows,batches=batches,source_value_sha=expected.hexdigest(),expected_model_sha=expected_model)
     del D, identities
     # Actual SQL reader with full exact chronology, no provider/broker.
-    profile=LongInputPolicy(732,7,6000000,1600,512*1024*1024,128*1024*1024,732*375)
+    profile=LongInputPolicy(*sample['capacity'])
     t=time.perf_counter()
     data,receipt=read_central_source(reader,scope,long_policy=profile)
     assert receipt['source_generation']['first']==scope['first'] and receipt['source_generation']['last']==scope['last']
     assert receipt["state"]=="stored_history" and receipt["calendar_verified"] and not receipt["gaps"]
-    assert receipt["spot_rows"]==196125 and receipt["option_rows"]==rows and receipt["option_contracts"]==1484
+    assert receipt["spot_rows"]==sample["spot_rows"] and receipt["option_rows"]==rows and receipt["option_contracts"]==sample["contracts"]
     marker("actual_reader",seconds=time.perf_counter()-t,rows=receipt["option_rows"],series=receipt["option_contracts"],dataset_sha=receipt["dataset_sha256"],typed=data["_typed_series"].storage_info())
     # Independent SQL reconstruction of exact canonical dataset JSON bytes:
     # metadata from validated reader scope/coverage; source expected from seed
@@ -220,6 +245,7 @@ def exercise(pools,admin):
 
 def main():
     local_identity=guard()
+    sample=benchmark_profile(os.getenv('GB_LONG_BACKTEST_BENCHMARK_PROFILE'))
     import psycopg
     from psycopg import sql
     from sqlalchemy import URL,create_engine
@@ -253,7 +279,7 @@ def main():
                     pools[role]=RuntimePool(role,pw[role],port=args["port"],pool_size=1)
                 with psycopg.connect(dbname="gb_market",autocommit=True,**args) as market:
                     wal_before=market.execute("SELECT pg_current_wal_lsn()").fetchone()[0]
-                    exercise(pools,market)
+                    exercise(pools,market,sample)
                     marker("wal_bytes",bytes=str(market.execute("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(),%s::pg_lsn)",(wal_before,)).fetchone()[0]))
         finally:
             for pool in pools.values():pool.dispose()
