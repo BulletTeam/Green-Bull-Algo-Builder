@@ -116,5 +116,110 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
  assert.deepEqual(JSON.parse(vm.runInContext('LASTRUN',ctx)),completed.get(rid).settings);
  vm.runInContext('showTab("build")',ctx);setLots(5);await nodes.run.listeners.click();
  assert.notEqual(currentResult().saved_run.run_id,rid);assert.deepEqual(completed.get(rid).result,durable);
+ // Load edits the selected saved record, unlike Copy & Edit. It must
+ // reject a wrong/stale receipt before replacing the draft or active ID.
+ vm.runInContext('setActive("original"); showTab("pre")',ctx);
+ const loadButton=()=>{
+   const card=find(nodes['t-pre'],n=>String(n.attrs.class||'').split(' ').includes('gb-library-card')&&byLabel(n,'Show strategy Run One'));
+   assert.ok(card);
+   return byLabel(card,'Load strategy Run One')||find(card,n=>n.tag==='button'&&text(n).trim()==='লোড');
+ };
+ const oldDraft=currentDraft(),oldRaw=storage.get('ab_S2'),oldActive=storage.get('gb_active_id');
+ const beforeLoad=cnt('/api/vault/get');
+ getOverride={...saved,id:'foreign',settings:{...saved.settings,general:{...saved.settings.general,lots:99}}};
+ await loadButton().listeners.click();getOverride=null;
+ assert.equal(currentDraft(),oldDraft,'mismatched saved load must not replace draft');
+ assert.equal(storage.get('ab_S2'),oldRaw);
+ assert.equal(storage.get('gb_active_id'),oldActive);
+ assert.equal(vm.runInContext('VLT.active',ctx),'original');
+ assert.equal(page(),'pre');
+ assert.match(text(nodes['t-pre']),/receipt does not match/);
+ getOverride={...saved,updated:'different-revision'};
+ await loadButton().listeners.click();getOverride=null;
+ assert.equal(currentDraft(),oldDraft);assert.equal(storage.get('gb_active_id'),oldActive);
+ assert.equal(cnt('/api/vault/get'),beforeLoad+2);
+ approve=false;await loadButton().listeners.click();approve=true;
+ assert.equal(cnt('/api/vault/get'),beforeLoad+2,'cancelled load makes no request');
+ let releaseLoad;getWait=new Promise(resolve=>releaseLoad=resolve);
+ const load=loadButton(),loading=load.listeners.click();await load.listeners.click();
+ assert.equal(cnt('/api/vault/get'),beforeLoad+3,'pending load cannot issue duplicate GET');
+ vm.runInContext('S.general.lots=11;persist()',ctx);
+ const editedDraft=currentDraft();
+ releaseLoad(clone(saved));await loading;getWait=null;
+ assert.equal(currentDraft(),editedDraft,'late saved load cannot overwrite new edits');
+ assert.equal(vm.runInContext('VLT.active',ctx),'original');
+ assert.match(text(nodes['t-pre']),/draft or Library changed/);
+
+ // A failed draft persistence must not attach the newly selected active
+ // record. The old draft stays in memory and storage; no server update.
+ const storedDraft=storage.get('ab_S2'),originalSet=ctx.localStorage.setItem;
+ ctx.localStorage.setItem=(k,v)=>{if(k==='ab_S2')throw Error('draft write unavailable');originalSet(k,v);};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(currentDraft(),editedDraft);
+ assert.equal(storage.get('ab_S2'),storedDraft);
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined);
+ assert.match(text(nodes['t-pre']),/Load not confirmed/);
+
+ // If draft persistence works but the active-pointer write fails, the
+ // new draft is available without any authority to update a saved record.
+ ctx.localStorage.setItem=(k,v)=>{if(k==='gb_active_id')throw Error('pointer write unavailable');originalSet(k,v);};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,2);
+ assert.equal(storage.get('ab_S2'),currentDraft());
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined);
+ assert.match(nodes.status.textContent,/detached draft/);
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ // A concurrent draft change after our pointer write must not leave
+ // our pointer persisted and bind that unrelated draft after a reload.
+ const foreignDraft=JSON.stringify({...defaults,general:{...defaults.general,lots:77}});
+ vm.runInContext('showTab("pre")',ctx);
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')originalSet('ab_S2',foreignDraft);};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(page(),'build');assert.equal(storage.get('ab_S2'),foreignDraft);
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined,'unconfirmed pointer written by this Load must be cleared');
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+
+ // Another window's distinct active identity is not ours to clear.
+ vm.runInContext('showTab("pre")',ctx);
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id'){originalSet('ab_S2',foreignDraft);originalSet('gb_active_id','other-window');}};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),'other-window');
+ assert.equal(storage.get('ab_S2'),foreignDraft);
+ storage.delete('gb_active_id');
+
+ // A transient readback error after writing our pointer must also clean it.
+ vm.runInContext('showTab("pre")',ctx);
+ const originalGet=ctx.localStorage.getItem;let failReadback=false;
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')failReadback=true;};
+ ctx.localStorage.getItem=k=>{if(k==='ab_S2'&&failReadback){failReadback=false;throw Error('readback unavailable');}return originalGet(k);};
+ await loadButton().listeners.click();
+ ctx.localStorage.setItem=originalSet;ctx.localStorage.getItem=originalGet;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined);
+
+ // If browser storage refuses cleanup, disable Update and tell the user
+ // not to reload until the persisted identity can be resolved.
+ vm.runInContext('showTab("pre")',ctx);
+ const originalRemove=ctx.localStorage.removeItem;
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')originalSet('ab_S2',foreignDraft);};
+ ctx.localStorage.removeItem=k=>{if(k==='gb_active_id'&&storage.get(k)===saved.id)throw Error('remove unavailable');originalRemove(k);};
+ await loadButton().listeners.click();
+ ctx.localStorage.setItem=originalSet;ctx.localStorage.removeItem=originalRemove;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ assert.match(nodes.status.textContent,/active identity could not be cleared or verified.*resolve storage before reloading/);
+ storage.delete('gb_active_id');
+ vm.runInContext('showTab("pre")',ctx);
+ await loadButton().listeners.click();
+ assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,2);
+ assert.equal(storage.get('ab_S2'),currentDraft());
+ assert.equal(vm.runInContext('VLT.active',ctx),saved.id);
+ assert.equal(storage.get('gb_active_id'),saved.id);
+ assert.equal(cnt('/api/vault/update'),0,'load never updates the saved strategy');
+ assert.deepEqual(server[1],saved,'source saved strategy unchanged by load');
  console.log('Offline acceptance: legacy summary-only fallback + automatic durable receipt, exact report reopen without rerun, distinct runs and unchanged original settings PASS.');
 })().catch(e=>{console.error(e);process.exitCode=1});
