@@ -462,3 +462,74 @@ class PreparedMathTests(TestCase):
         source=[{"b":"হ্যালো","a":[1,2,3]}]
         encoded=PreparedMath.encode(["v1",source])
         self.assertEqual(PreparedMath.key("v1",source),(sha256(encoded).digest(),len(encoded)))
+
+    def test_canonical_daily_cache_ignores_caller_decimal_context(self):
+        from datetime import date, timedelta
+        from decimal import Context, Inexact, ROUND_DOWN, ROUND_HALF_EVEN, ROUND_UP, localcontext
+        from unittest.mock import Mock
+        from gb_backend.ai.instrument_research import chart_sma_series, summarize
+        from gb_backend.ai.research_risk import risk_metrics
+        from gb_backend.ai.prepared_math import background_preparation, public_disk_key
+        from gb_backend.ai.prepared_public_store import PublicPreparedStore
+
+        # Tie at published four-decimal precision, then nonconstant returns
+        # to exercise summary and risk arithmetic as well as chart averages.
+        bars=[dict(day=(date(2025,1,1)+timedelta(days=i)).isoformat(),
+                   open='100.00005',high='110.00005',low='90.00005',
+                   close='100.00005' if i<20 else str(100+i%3)+'.12345',
+                   volume='1000') for i in range(26)]
+        methods=('daily-metrics-v1','chart-sma-v1')
+        with localcontext(Context(prec=40,rounding=ROUND_HALF_EVEN)):
+            expected_summary=summarize(bars)
+            expected_risk=risk_metrics(bars)
+            expected_chart=chart_sma_series(bars)
+        self.assertEqual(expected_chart[19]['sma20'],'100.0000')
+        expected=dict(zip(methods,({**expected_summary,**expected_risk},expected_chart)))
+        for rounding in (ROUND_UP,ROUND_DOWN):
+            with self.subTest(rounding=rounding):
+                # Reproduce the real background-to-foreground promotion and
+                # restart lookup using the existing canonical public store
+                # interface, without opening any persistent file.
+                persisted={}
+                store=Mock(spec=PublicPreparedStore)
+                store.get.side_effect=lambda method,key:persisted.get((method,key))
+                def put(method,key,value):
+                    persisted[method,key]=value
+                    return True
+                store.put.side_effect=put
+                cache=PreparedMath();cache.set_public_store(store)
+                with localcontext() as caller:
+                    caller.prec=9;caller.rounding=rounding;caller.Emax=4
+                    with background_preparation():
+                        for method in methods:
+                            self.assertEqual(cache.public_daily(method,bars),expected[method])
+                    caller.traps[Inexact]=True
+                    # Direct shared formula callers and a fresh computation
+                    # must also agree under restrictive unrelated contexts.
+                    self.assertEqual(summarize(bars),expected_summary)
+                    self.assertEqual(risk_metrics(bars),expected_risk)
+                    self.assertEqual(chart_sma_series(bars),expected_chart)
+                    uncached=PreparedMath()
+                    for method in methods:
+                        self.assertEqual(uncached.public_daily(method,bars),expected[method])
+                    self.assertEqual(caller.rounding,rounding)
+                    self.assertEqual(caller.prec,9)
+                    self.assertEqual(caller.Emax,4)
+                    self.assertTrue(caller.traps[Inexact])
+                self.assertFalse(persisted)
+                # Foreground reads the same exact numerical bytes regardless
+                # of which unrelated caller context first populated RAM.
+                for method in methods:
+                    self.assertEqual(cache.public_daily(method,bars),expected[method])
+                    key,_=cache.key(method,bars)
+                    self.assertEqual(persisted[method,public_disk_key(key)],expected[method])
+                self.assertEqual(cache.stats()['hit'],2)
+                self.assertEqual(cache.stats()['durable_writes'],2)
+                restarted=PreparedMath();restarted.set_public_store(store)
+                with localcontext() as caller:
+                    caller.rounding=ROUND_DOWN if rounding==ROUND_UP else ROUND_UP
+                    caller.traps[Inexact]=True
+                    for method in methods:
+                        self.assertEqual(restarted.public_daily(method,bars),expected[method])
+                self.assertEqual(restarted.stats()['durable_hits'],2)
+                self.assertEqual(restarted.stats()['durable_writes'],0)
