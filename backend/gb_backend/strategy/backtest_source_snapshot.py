@@ -182,3 +182,102 @@ def load_current_source_snapshot(reader,workspace,owner,receipt,binding,engine,*
     return rebuild_verified_model(engine,published.manifest,published.fetch_frame,
         current_witness=current_witness,expected_model_sha256=published.manifest.model_sha256,
         max_rows=max_rows,max_series=max_series,max_payload_bytes=max_payload_bytes)
+
+
+def saved_snapshot_availability(reader,workspace,owner,saved,prepared,*,archive_end,
+                                full_window_request=None,retain_completed=None):
+    """Internal fixed complete central window; reuse exact existing evaluator.
+
+    Unlike ordinary coverage discovery, this narrow experiment requires the
+    exact checked window to equal a prepared fully reviewed archive, with
+    open endpoints. A missing edge, subset, implicit moving cutoff or private
+    source is not substituted with a different token/model.
+    """
+    from datetime import datetime,timedelta
+    from desk_auth import Denied
+    import sys
+    if type(prepared) is not PreparedSourceSnapshot or type(archive_end) is not str:
+        raise ValueError("explicit prepared central Backtest cutoff required")
+    today=datetime.now(builder_history.IST).date()
+    cutoff=date.fromisoformat(archive_end)
+    general=saved["settings"]["general"]
+    lower=date.fromisoformat(general["from"]) if general.get("from") else None
+    upper=date.fromisoformat(general["to"]) if general.get("to") else None
+    if cutoff.isoformat()!=archive_end or cutoff>=today or (lower and cutoff<lower) or (upper and cutoff>upper):
+        raise Denied("archive_coverage_changed")
+    first=cutoff-timedelta(days=builder_history.MAX_DAYS-1)
+    if lower is not None:first=max(first,lower)
+    scope=dict(instrument=saved["instrument"],first=first.isoformat(),last=archive_end)
+    receipt,binding=prepared.receipt,prepared.binding
+    manifest=prepared.published.manifest
+    codec.encode_model_snapshot(manifest,receipt,binding)
+    generation=_generation(receipt,binding)
+    reviewed=receipt["reviewed_open_dates"]
+    if (any(binding.get(k)!=v for k,v in scope.items()) or
+            binding.get("owner_id")!=str(owner) or binding.get("strategy_id")!=saved["strategy_id"] or
+            binding.get("snapshot_hash")!=saved["snapshot_hash"] or
+            reviewed[0]!=scope["first"] or reviewed[-1]!=scope["last"] or
+            not 1<=len(reviewed)<=builder_history.MAX_DAYS or
+            receipt["option_rows"]>builder_history.MAX_OPTION_ROWS or
+            receipt["option_contracts"]>builder_history.MAX_CONTRACTS):
+        raise Denied("archive_coverage_changed")
+    coverage=dict(owner_id=str(owner),strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+        instrument=saved["instrument"],engine_calendar_cap=builder_history.MAX_DAYS,
+        checked_first=scope["first"],checked_last=scope["last"],
+        same_day_archive="publication_unverified",execution_eligible=False,live_orders_enabled=False,
+        archive_end=archive_end,archive_source="existing_archive",state="verified",reason=None,
+        through_date=reviewed[-1],max_days=len(reviewed),covered_dates=list(reversed(reviewed)),
+        spot_source=receipt["scope"]["spot_source"],dataset_sha256=receipt["dataset_sha256"],
+        source_generation=generation,model_snapshot_sha256=manifest.seal_sha256,
+        snapshot_receipt_sha256=manifest.receipt_sha256,snapshot_binding_sha256=manifest.binding_sha256,
+        model_sha256=manifest.model_sha256,engine_sha256=binding["engine_sha256"])
+    coverage["coverage_token"]=builder_history.digest(coverage)
+    if full_window_request is not None:
+        days,token=full_window_request
+        if days>len(reviewed):raise Denied("backtest_duration_exceeds_archive")
+        if token!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
+        if days!=len(reviewed):raise Denied("paged_full_window_required")
+        if not callable(retain_completed):raise ValueError("snapshot completed retention required")
+    builder=str(Path(__file__).resolve().parents[3]/"builder")
+    if builder not in sys.path:sys.path.insert(0,builder)
+    import algo_builder as engine
+    required={leg.get("opt",case.get("opt","CE"))
+              for case in saved["settings"]["cases"] if case.get("on",True)
+              for leg in case.get("legs") or (case,)}
+    if not required or not required.issubset({"CE","PE"}):
+        raise Denied("archive_coverage_changed")
+
+    def load_model():
+        D=load_current_source_snapshot(reader,workspace,owner,receipt,binding,engine,
+            max_rows=builder_history.MAX_OPTION_ROWS,max_series=builder_history.MAX_CONTRACTS,
+            max_payload_bytes=store.MAX_PAYLOAD)
+        # Exact whole-session option right and expiry-day evidence, derived
+        # from the verified model's unique nominal-minute series. Presence of
+        # an arbitrary CE/PE observation is not a complete session.
+        rights,expiry_dates={},set()
+        for key in D.opt:
+            days,counts=engine.np.unique(D.opt[key][0]//1440,return_counts=True)
+            for day,n in zip(days,counts):
+                stamp=engine.day_str(int(day))
+                expiry_dates.add((key[0],stamp))
+                if n==375:rights.setdefault(stamp,set()).add(key[1])
+        if any(not required.issubset(rights.get(day,set())) for day in reviewed):
+            raise Denied("archive_coverage_unavailable")
+        return D,receipt,expiry_dates
+
+    kwargs=dict(load_verified_snapshot=load_model)
+    if full_window_request is not None:
+        kwargs.update(capture_report=True,
+            retain_completed=lambda result,render:retain_completed(coverage,result,render))
+    proof=builder_history.run_saved_backtest(reader,saved,scope,today=today,**kwargs)
+    if not proof["backtest_performed"]:raise Denied("archive_coverage_unavailable")
+    if full_window_request is not None:
+        # Publication is guarded by the caller's paged store final commit.
+        coverage["_full_window_candidate"]=proof
+    else:
+        # Preview returns an actual engine-backed proof only if the source
+        # and active identity still match after model evaluation.
+        with authority.publication_guard(reader,generation):
+            if _binding(workspace,owner,saved["strategy_id"],saved["snapshot_hash"],scope,engine)!=binding:
+                raise Denied("archive_coverage_changed")
+    return coverage
