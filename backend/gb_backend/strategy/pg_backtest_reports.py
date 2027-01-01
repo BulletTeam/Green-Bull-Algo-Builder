@@ -5,6 +5,7 @@ import zlib
 from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
+from .backtest_chart_archive import read_archived_chart
 
 MAX_REPORT = 16 * 1024 * 1024
 MAX_CHARTS = 64 * 1024 * 1024
@@ -109,6 +110,6 @@ def read_chart(c,owner,run_id,trade_index,leg_index):
     row=_q(c,"""SELECT charts FROM gb_private.completed_backtest_reports
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=rid).mappings().first()
     if row is None:raise Denied("not_found")
-    chart=json.loads(zlib.decompress(bytes(row["charts"]))).get(f"{trade_index}:{leg_index}")
+    chart=read_archived_chart(bytes(row["charts"]),f"{trade_index}:{leg_index}",max_bytes=MAX_CHARTS)
     if chart is None:raise Denied("not_found")
     return chart
