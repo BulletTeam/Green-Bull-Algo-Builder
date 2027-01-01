@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
-from gb_backend.strategy.shared_paper_parity import compare_multisession_replay_fixture,replay_fixture_identity
+from gb_backend.strategy.shared_paper_parity import (compare_multisession_replay_fixture,
+    replay_fixture_identity,_MemoryReplayWitness)
 from builder.tests import test_premium_contract_scope as fixture_module
 gb=fixture_module.gb
 
@@ -158,6 +159,72 @@ class MultisessionPaperReplayParity(unittest.TestCase):
         self.assertEqual(terminal["checkpoint"]["today"],retained)
         self.assertEqual(terminal["checkpoint"]["status"],"interrupted")
         self.assertTrue(all(event["day"]=="2026-12-07" for event in terminal["events"]))
+
+    def _intraday_missing_fixture(self):
+        self.data._strict_paper=True
+        earlier=deepcopy(self.settings["cases"][0])
+        earlier.update(entry_time="09:17",time_stop=1)
+        self.settings["cases"].insert(0,earlier)
+        first=gb.day_int("2026-12-07")
+        # Two later baskets have observed nonzero marks. The earlier basket
+        # completed validly before the missing scheduled exit at 09:22.
+        for key,ct in list(self.data.opt.items()):
+            if key[1]=="PE":
+                arrays=[a.copy() for a in ct]
+                for a in arrays[1:]:
+                    a[arrays[0]==first*1440+558]=53.
+                    a[arrays[0]==first*1440+561]=55.
+                keep=arrays[0]!=first*1440+562
+                self.data.opt[key]=tuple(a[keep] for a in arrays)
+        return first*1440+562
+
+    def test_missing_intraday_exit_preserves_complete_observation_before_loss(self):
+        last=self._intraday_missing_fixture()
+        retained=gb.clean(gb.paper_eval(self.data,self.settings,last))
+        self.assertEqual([(t["case_index"],t["open"],t["net"]) for t in retained],
+                         [(0,False,30.),(1,True,50.),(3,True,50.)])
+        # The completed exit minute omits both open baskets; the earlier
+        # closed trade still exists. Do not accept this as an observed exit.
+        self.assertEqual(gb.clean(gb.paper_eval(self.data,self.settings,last+1)),retained[:1])
+        terminal={}
+        report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings),terminal)
+        self.assertEqual(report["state"],"mismatch",report)
+        self.assertEqual(report["discarded_transitions"],[],report)
+        self.assertEqual(report["finalized_days"],0)
+        self.assertEqual(terminal["status"],"interrupted")
+        self.assertEqual(terminal["stop_disposition"],"unresolved_model_position")
+        self.assertEqual(terminal["closed"],[])
+        self.assertEqual(terminal["today"],retained)
+        self.assertEqual(terminal["open"],retained[1])
+        self.assertEqual(terminal["now"],last)
+        self.assertEqual(terminal["day_pnl"],130.)
+        self.assertEqual(terminal["mtm"][-1],[last,130.])
+        self.assertEqual([m[0] for m in terminal["mtm"]],list(range(last-6,last+1)))
+        self.assertEqual([(e["k"],e["t"]) for e in terminal["events"]],
+                         [("ENTRY","09:18"),("EXIT","09:19"),("ENTRY","09:21"),("ENTRY","09:21")])
+        self.assertTrue(all(e["day"]=="2026-12-07" for e in terminal["events"]))
+        self.assertEqual(terminal["checkpoint"]["status"],"interrupted")
+        for k in ("now","days_done","closed","today","open","mtm"):
+            self.assertEqual(terminal[k],terminal["checkpoint"][k],k)
+        self.assertEqual([c["case_index"] for c in report["cases"]
+                          if "terminal_open_position" in c["mismatches"]],[1,3])
+
+    def test_witness_independently_detects_intraday_receipt_loss(self):
+        last=self._intraday_missing_fixture()
+        witness=_MemoryReplayWitness(gb,self.settings["cases"])
+        # Exercise the bare tick, bypassing replay's acceptance guard so the
+        # witness itself must reject disappearance before a day transition.
+        sess=dict(mode="replay",status="running",settings=self.settings,now=0,
+                  days_done=0,closed=[],today=[],open=None,events=[],mtm=[],
+                  _checkpoint_store=witness)
+        gb.paper_tick(sess,self.data,last)
+        witness.save(sess)
+        gb.paper_tick(sess,self.data,last+1)
+        witness.save(sess)
+        self.assertEqual([t["case_index"] for t in witness.discarded],[1,3])
+        self.assertEqual(witness.issues[0],set())
+        for ci in (1,3):
+            self.assertIn("intraday_retained_trade_discarded",witness.issues[ci])
 
     def test_changed_saved_settings_or_clock_cannot_substitute(self):
         old=self.settings["general"]["capital"]
