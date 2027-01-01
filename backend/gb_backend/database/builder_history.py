@@ -576,6 +576,10 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
             elif eligible:break
             start-=timedelta(days=1)
     if not eligible:return unavailable("no_reviewed_fully_covered_session")
+    if private_archive is None:
+        # The completed eligibility scan no longer uses these raw rows.
+        # Release the first read before the separately pinned engine proof.
+        del options, contracts, bar, spot
     # Prove the engine can evaluate the exact saved strategy over this whole
     # trailing window, rather than treating any archived option as a match.
     candidate=dict(instrument=window["instrument"],first=eligible[-1],last=eligible[0])
