@@ -107,8 +107,9 @@ let scanCatalogOpen=null;
 function scanTimelineReset(){if(scanTimelineOpen||scanCatalogOpen){scanTimelineOpen=null;scanCatalogOpen=null;if($('labDetail').open)$('labDetail').close();}}
 const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null,scanHistoryCursor=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
+let scanDatasetCarry=null,scanDatasetOfferSerial=0;
 const SCAN_PREVIOUS_PAGE_LIMIT=32;let scanPreviousPages=[],scanPageEpoch=null;
-function scanDatasetReset(){scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
+function scanDatasetReset(){scanDatasetOfferSerial++;scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
 function scanDatasetReady(){return scanPageRequest!==null&&!!scanPage&&!scanPage.cutoff_day&&/^[a-f0-9]{64}$/.test(scanPage.evidence_sha256||'');}
 function scanDatasetRefresh(){ $('scanDatasetSave').disabled=scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size;$('scanDatasetStatus').textContent=scanDatasetSelected.size?scanDatasetSelected.size+' selected exact rows (maximum 12)':''; }
 
@@ -251,7 +252,7 @@ function duplicateScanName(name,items){
 
 function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
 function clearScan(){
- invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+ scanDatasetCarry=null;invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
 }
 // Retained counts and prices can be exact decimal strings beyond the safe
 // Number integer/precision boundary. Compare the lexical decimal magnitude,
@@ -729,15 +730,36 @@ async function runScan(after=null){
  }}
  finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;scanPreviousControls();}}
 }
+// Explicit in-memory handoff only; no report lookup, project mutation or map.
+function scanDatasetCarryCurrent(){
+ const r=scanDatasetCarry;
+ if(!r||r.ownerEpoch!==epoch||!SCAN_RECEIPT_UUID.test(r.report_id??'')||
+    !SCAN_RECEIPT_HASH.test(r.digest??'')||!SCAN_RECEIPT_HASH.test(r.page_sha256??'')||
+    !Number.isSafeInteger(r.selected_rows)||r.selected_rows<1||r.selected_rows>12){scanDatasetCarry=null;return null;}
+ return r;
+}
+function scanDatasetCarryClear(marker){if(marker&&scanDatasetCarry===marker){scanDatasetCarry=null;return true;}return false;}
+function scanDatasetCarryOffer(receipt,ownerEpoch,revision,page,request,offerSerial){
+ if(offerSerial!==scanDatasetOfferSerial||ownerEpoch!==epoch||revision!==scanRevision||page!==scanPage||request!==scanPageRequest||
+    !receipt||receipt.live!==false||receipt.execution_eligible!==false||
+    !SCAN_RECEIPT_UUID.test(receipt.report_id??'')||!SCAN_RECEIPT_HASH.test(receipt.evidence_sha256??'')||
+    !SCAN_RECEIPT_HASH.test(receipt.scan_page_sha256??'')||receipt.scan_page_sha256!==page.evidence_sha256||
+    !Number.isSafeInteger(receipt.selected_rows)||receipt.selected_rows<1||receipt.selected_rows>12)return false;
+ scanDatasetCarry=Object.freeze({ownerEpoch,report_id:receipt.report_id,digest:receipt.evidence_sha256,
+   page_sha256:receipt.scan_page_sha256,selected_rows:receipt.selected_rows});
+ $('scanDatasetStatus').textContent='Exact saved '+receipt.selected_rows+'-row dataset carried to Workbench · SHA-256 '+receipt.evidence_sha256+'. Open a Stock or Portfolio Lab with the selected instruments, then use Load selected scan datasets. No automatic load or mapping.';
+ return true;
+}
 $('scanDatasetSave').onclick=async()=>{
  if(scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size)return;
- const gen=epoch,rev=scanRevision,page=scanPage,request=scanPageRequest,selected=[...scanDatasetSelected],cursor=scanDatasetCursor;
+ const gen=epoch,rev=scanRevision,page=scanPage,request=scanPageRequest,selected=[...scanDatasetSelected],cursor=scanDatasetCursor,offerSerial=++scanDatasetOfferSerial;
  scanDatasetBusy=true;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='Rechecking exact stored scan page before saving…';
  try{const r=await api('/api/workspace/scans/snapshot',{...request,after:cursor,expected_page_sha256:page.evidence_sha256,selected_ids:selected});
   if(gen!==epoch||rev!==scanRevision||scanPage!==page||scanPageRequest!==request)return;
   if(r.live!==false||r.execution_eligible!==false||r.scan_page_sha256!==page.evidence_sha256||r.selected_rows!==selected.length||!/^[a-f0-9]{64}$/.test(r.evidence_sha256||''))throw Error('Scan dataset receipt mismatch');
   const unchanged=selected.length===scanDatasetSelected.size&&selected.every(id=>scanDatasetSelected.has(id));
   if(unchanged)scanDatasetSelected.clear();scanDatasetBusy=false;renderScanResults();$('scanDatasetStatus').textContent='Private selected scan dataset saved · '+r.evidence_sha256+(unchanged?'':' · Current selection has not been saved')+' · Open Workbench in a Lab containing the selected instruments.';
+  if(typeof scanDatasetCarryOffer==='function'&&SCAN_RECEIPT_UUID.test(r.report_id??''))$('scanDatasetStatus').append(scanButton('Carry exact saved dataset to Workbench',()=>scanDatasetCarryOffer(r,gen,rev,page,request,offerSerial)));
  }catch(e){if(gen===epoch&&rev===scanRevision&&scanPage===page){scanDatasetBusy=false;scanDatasetRefresh();$('scanDatasetStatus').textContent=e.message+' · Re-run the scan if its evidence changed.';}}
 };
 $('scanRun').onclick=()=>runScan();$('scanPrevious').onclick=previousScanPage;$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
