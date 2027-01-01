@@ -212,6 +212,17 @@ function dockDepth(host,l){
 function dockDownload(name,data,type='application/json'){
  const url=URL.createObjectURL(new Blob([data],{type}));try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
+// Only the Notebook reader calls this after matching the server scope, metadata
+// and actual bytes to the retained SHA-256. The native bridge independently
+// validates these exact fields and the typed Blob before saving a private file.
+function dockVerifiedNotebookDownload(m,bytes){
+ const url=URL.createObjectURL(new Blob([bytes],{type:m.content_type}));
+ const exports=window.gbVerifiedNotebookExports??=new Map();
+ exports.set(url,Object.freeze({attachment_id:m.attachment_id,filename:m.filename,
+  content_type:m.content_type,size_bytes:m.size_bytes,sha256:m.sha256,download_only:true}));
+ try{const a=node('a','');a.href=url;a.download=m.filename;document.body.append(a);a.click();a.remove();}
+ finally{setTimeout(()=>{exports.delete(url);URL.revokeObjectURL(url);},10000);}
+}
 function dockEvidenceFill(host,tool,items,p,l){
  if(!items.length){host.textContent='Select instruments in the master Lab.';return;}
  const [label,pick]=dockChoice('Evidence instrument',items.map((x,i)=>[String(i),x.exchange+':'+x.symbol]),'0'),content=node('div','');pick.setAttribute('aria-label','Evidence instrument');host.append(label,content);

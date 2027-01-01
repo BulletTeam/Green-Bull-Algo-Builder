@@ -61,9 +61,9 @@ function dockNotebookAttachments(host,p){
    if(!Array.isArray(r.items)||r.items.length>8||r.items.some(m=>!dockAttachmentMeta(m,selected)))throw Error('Attachment scope mismatch');
    list.replaceChildren();for(const m of r.items){const row=node('div','');row.append(node('p',m.filename+' · '+m.size_bytes+' bytes · saved revision '+m.layout_revision),node('code',m.sha256),dockButton('Download '+m.filename,async()=>{
     if(busy||!current(gen,k))return;busy=true;try{const r=await api(DOCK_ATTACHMENT_BASE+'/read',{attachment_id:m.attachment_id});if(!current(gen,k))return;
-     if(!dockAttachmentMeta(r,selected)||r.attachment_id!==m.attachment_id||r.sha256!==m.sha256||r.filename!==m.filename||r.size_bytes!==m.size_bytes||r.download_only!==true||typeof r.data!=='string'||r.data.length>349528)throw Error('Attachment receipt mismatch');
+     if(!dockAttachmentMeta(r,selected)||r.attachment_id!==m.attachment_id||r.sha256!==m.sha256||r.filename!==m.filename||r.content_type!==m.content_type||r.layout_revision!==m.layout_revision||r.size_bytes!==m.size_bytes||r.download_only!==true||typeof r.data!=='string'||r.data.length>349528)throw Error('Attachment receipt mismatch');
      const bytes=Uint8Array.from(atob(r.data),c=>c.charCodeAt(0));if(bytes.length!==m.size_bytes||await dockAttachmentHash(bytes)!==m.sha256)throw Error('Attachment checksum mismatch');
-     if(current(gen,k))dockDownload(m.filename,bytes,'application/octet-stream');
+     if(current(gen,k))dockVerifiedNotebookDownload(m,bytes);
     }catch(e){if(current(gen,k))status.textContent=e.message;}finally{busy=false;}
    }),dockButton('Delete '+m.filename,async()=>{
     if(busy||!current(gen,k)||!confirm('Permanently delete this private notebook attachment?'))return;busy=true;
@@ -79,7 +79,7 @@ function dockNotebookAttachments(host,p){
   busy=true;let uploaded=false;try{const bytes=new Uint8Array(await chosen.arrayBuffer()),hash=await dockAttachmentHash(bytes);if(!current(gen,k)||file.files?.[0]!==chosen)return;
    const idKey=JSON.stringify([k,chosen.name,type,hash]);if(pending?.key!==idKey)pending={key:idKey,id:dockId()};
    const r=await api(DOCK_ATTACHMENT_BASE+'/create',{...selected,revision:rev,attachment_id:pending.id,filename:chosen.name,content_type:type,data:dockAttachmentBase64(bytes)});
-   if(!current(gen,k))return;if(!dockAttachmentMeta(r,selected)||r.attachment_id!==pending.id||r.sha256!==hash||r.size_bytes!==bytes.length||r.layout_revision!==rev)throw Error('Attachment upload receipt mismatch');
+   if(!current(gen,k))return;if(!dockAttachmentMeta(r,selected)||r.attachment_id!==pending.id||r.sha256!==hash||r.filename!==chosen.name||r.content_type!==type||r.size_bytes!==bytes.length||r.layout_revision!==rev)throw Error('Attachment upload receipt mismatch');
    pending=null;file.value='';uploaded=true;
   }catch(e){if(current(gen,k))status.textContent=e.message+' · refresh before retrying.';}
   finally{busy=false;if(uploaded&&current(gen,k))await refresh();}
