@@ -321,6 +321,8 @@ def exercise_paged_backtest(auth, alice, bob):
              report(stale, [{"id": "stale"}]), archive_during_render, **params))
     assert archived
     assert_invisible(staleid, stale)
+    from test_backtest_result_views_pg import exercise_backtest_result_views
+    exercise_backtest_result_views(auth,owner,foreign,rid,oldid,result,old,partial)
     archive(saved)
     print("PAGED COMPLETED REPORT PG PASS: legacy, exact UTF-8 witness, retry/conflict, "
           "bounded one-page reads, owner RLS, immutable seal, invalid/partial/source-drift "
