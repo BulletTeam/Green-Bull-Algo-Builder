@@ -461,6 +461,19 @@ def exercise_automatic_saved_backtest(pools,root,archive):
     assert segmented is not None and segmented==monolithic
     assert split_receipt==mono_receipt and split_receipt["spot_rows"]==375
     assert split_receipt["option_rows"]>0 and not split_receipt["execution_eligible"]
+    # Compare to the original canonical encoder independently; comparing the
+    # two receipt readers alone would also pass if both hashed different bytes.
+    coverage_keys={"calendar_verified","source_policy","reviewed_open_dates","calendar_evidence",
+                   "reviewed_spot_minutes","excluded_outside_reviewed_session",
+                   "excluded_spot_outside_reviewed_session","gaps"}
+    coverage={key:split_receipt[key] for key in coverage_keys if key in split_receipt}
+    candidate=dict(segmented,coverage=coverage)
+    from gb_backend.database.reference_plans import canonical
+    from gb_backend.database.retained_dataset_digest import canonical_dataset_chunks
+    original=canonical(candidate).encode("utf-8")
+    assert b"".join(canonical_dataset_chunks(candidate))==original
+    assert split_receipt["dataset_sha256"]==digest(candidate)
+    print("STREAMED DATASET DIGEST PG PASS: original canonical bytes and SHA-256 of actual reviewed retained archive",flush=True)
     print("PARTITIONED SAVED HISTORY PG PASS: reviewed calendar, exact single spot source, global canonical receipt",flush=True)
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(root/"runtime"),pools["reader"])
     origin="https://desk.example"
