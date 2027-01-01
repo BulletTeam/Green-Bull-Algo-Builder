@@ -210,7 +210,7 @@ def exercise_core_100_upgrade(engine):
                 FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r"""),
                 dict(u=owner,r=run)).one()
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_108"
+            assert migrate(c,"core")=="core_109"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             after=c.execute(text("""SELECT report,input_snapshot,charts,created_at,storage_format,attempt_id
@@ -223,6 +223,8 @@ def exercise_core_100_upgrade(engine):
             assert list_owned(c,owner,saved["strategy_id"],saved["snapshot_hash"])["items"][0]["run_id"]==str(run)
             for table in ("backtest_paged_attempts","backtest_paged_pages","backtest_paged_freezes"):
                 assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
+            for table in ("model_snapshot_attempts","model_snapshot_frames","model_snapshot_frozen","model_snapshot_seals"):
+                assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(stranger)))
             assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports")).scalar_one()==0
             assert drawing_refs(c,stranger)==[]
@@ -230,4 +232,4 @@ def exercise_core_100_upgrade(engine):
             except Denied:pass
         finally:
             tx.rollback()
-    print("CORE 100 THROUGH 107 TO 108 UPGRADE PASS: saved revision, legacy chart and populated completed report preserved; no invented staged attempt; owner isolation",flush=True)
+    print("CORE 100 THROUGH 107 TO 109 UPGRADE PASS: saved revision, legacy chart and populated completed report preserved; no invented staged attempt; owner isolation",flush=True)
