@@ -22,6 +22,10 @@ class HistoricalStress(unittest.TestCase):
         self.assertEqual(report["state"],"stored_complete_grid")
         self.assertEqual(report["window_counts"]["1"],dict(normal=375,warning=0,critical=0,unavailable=0))
         self.assertEqual(report["window_counts"]["5"]["unavailable"],4)
+        matrix=report["window_agreement"]["matrix"]
+        self.assertEqual(matrix["normal"]["normal"],371)
+        self.assertEqual(matrix["normal"]["unavailable"],4)
+        self.assertEqual(sum(sum(row.values()) for row in matrix.values()),375)
         self.assertEqual(report["event_count"],0)
         self.assertEqual(report["threshold_episodes"]["state"],"observed_complete_grid")
         self.assertEqual(report["threshold_episodes"]["episode_count"],0)
@@ -162,6 +166,71 @@ for(const [index,change] of [
         completed=subprocess.run([executable],input=data+helper+script,text=True,capture_output=True,timeout=15)
         self.assertEqual(completed.returncode,0,completed.stderr)
         self.assertIn("const episodes=historicalThresholdEpisodes(r)",JS)
+
+
+    def agreement_report(self):
+        # First 5m opens at 100; its -10% excursion dominates a +3% 1m move.
+        # A gap then admits only 1m, not a falsely qualified 5m window.
+        return self.report([self.bar(555,100,90),self.bar(556),self.bar(557),
+                            self.bar(558),self.bar(559,100,103),self.bar(560),
+                            self.bar(565,100,98)])
+
+    def test_window_agreement_partition_preserves_opposition_and_missing(self):
+        r=self.agreement_report();a=r["window_agreement"];matrix=a["matrix"]
+        self.assertEqual(a["state"],"observed_partial_grid")
+        self.assertEqual(a["classified_grid_buckets"],375)
+        self.assertEqual(matrix["critical_up"]["critical_down"],1)
+        self.assertEqual(matrix["critical_down"]["unavailable"],2)
+        self.assertEqual(matrix["normal"]["critical_up"],1)
+        self.assertEqual(matrix["normal"]["unavailable"],3)
+        self.assertEqual(matrix["unavailable"]["unavailable"],368)
+        self.assertEqual(r["event_count"],4)
+        self.assertEqual(sum(sum(row.values()) for row in matrix.values()),375)
+        for key,axis in (("1",0),("5",1)):
+            for state,total in r["window_counts"][key].items():
+                self.assertEqual(sum(matrix[a][b] for a in matrix for b in matrix[a]
+                                     if (a,b)[axis].split("_")[0]==state),total)
+
+    def test_joint_matrix_unavailable_when_scope_invalid(self):
+        for r in (self.report([]),self.report([self.bar(555,0,0)]),
+                  self.report([self.bar(200)]),self.report([],dict(status="unknown",source_review=None))):
+            self.assertEqual(r["window_agreement"]["state"],"unavailable")
+            self.assertIsNone(r["window_agreement"]["matrix"])
+            self.assertIsNone(r["window_agreement"]["classified_grid_buckets"])
+            self.assertFalse(r["window_agreement"]["execution_eligible"])
+
+    def test_actual_window_matrix_renderer_reconciles_exact_counts(self):
+        import json,shutil,subprocess
+        from gb_backend.web.desk.historical_stress_view import JS
+        executable=shutil.which("node")
+        if not executable:self.skipTest("Node required for historical matrix renderer")
+        helper=JS[JS.index("function historicalWindowAgreement("):JS.index("function historicalStressForm(")]
+        data="const receipt="+json.dumps(self.agreement_report(),allow_nan=False)+";\n"
+        script=r"""
+const a=require('node:assert/strict'),ok=historicalWindowAgreement(receipt);
+a.equal(ok.state,'observed_partial_grid');a.equal(ok.rows.length,6);
+a.match(ok.summary,/1 opposing directions/);a.match(ok.summary,/4 distinct threshold buckets/);
+a.match(ok.summary,/not independent market event evidence/);
+for(const alter of [
+ r=>r.window_agreement.matrix.critical_up.critical_down++,
+ r=>r.window_agreement.matrix.critical_up.critical_down='1',
+ r=>r.window_agreement.matrix.unavailable.normal=1,
+ r=>r.window_agreement.matrix.unavailable.unavailable--,
+ r=>r.window_agreement.independent_market_events=true,
+ r=>r.window_agreement.classified_grid_buckets=374,
+ r=>r.event_count++,
+ r=>r.window_counts['5'].critical++,
+ r=>r.coverage_verified=true,
+ r=>r.missing_minutes--,
+ r=>r.window_agreement.matrix.private_text={}
+]){
+ const bad=structuredClone(receipt);alter(bad);const x=historicalWindowAgreement(bad);
+ a.equal(x.state,'unavailable');a.equal(x.rows.length,0);
+}
+"""
+        completed=subprocess.run([executable],input=data+helper+script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(completed.returncode,0,completed.stderr)
+        self.assertIn("const agreement=historicalWindowAgreement(r)",JS)
 
 
 if __name__=="__main__":unittest.main()
