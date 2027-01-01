@@ -223,6 +223,20 @@ class _MemoryReplayWitness:
                 raise ValueError("invalid replay checkpoint clock")
             if closed[:len(old["closed"])]!=old["closed"]:
                 raise ValueError("retained settled history changed")
+            if current["days_done"]==old["days_done"]:
+                # The witness is independent of replay's acceptance guard:
+                # detect intraday disappearance before EOD clears today's
+                # ledger. A closed receipt may never revert to an open mark.
+                present={_trade_identity(t):t for t in today}
+                for trade in old["today"]:
+                    key=_trade_identity(trade)
+                    ci=trade["case_index"]
+                    if key not in present:
+                        self.issues[ci].add("intraday_retained_trade_discarded")
+                        self.discarded.append(dict(case_index=ci,trade_date=trade["date"],
+                            entry_time=trade["in"],side=trade["side"],retained_open=trade["open"]))
+                    elif not trade["open"] and present[key]["open"]:
+                        self.issues[ci].add("intraday_closed_trade_reopened")
             if current["days_done"]>old["days_done"]:
                 # A true EOD settlement may close a previously open trade,
                 # but may never silently delete it and advance to a new day.
@@ -240,8 +254,8 @@ def compare_multisession_replay_fixture(engine,dataset,settings,*,expected):
     """Exercise the existing saved-model replay loop, without any storage.
 
     Historical replay's sample clock is not a bound live completed-minute
-    certification. This explicitly detects an EOD trade disappearing when
-    that loop clears today's state and advances to the next session.
+    certification. Detect retained trades disappearing intraday or when
+    EOD clears today's state and advances to the next session.
     """
     base=lambda state,why=None:dict(_base(state,why),source="shared_evaluator_synthetic_replay",
                                     replay_clock_basis="existing_historical_replay",real_market_certified=False)
