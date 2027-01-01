@@ -446,7 +446,7 @@ def _saved_window(body,today):
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_source=False):
+def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_source=False,experimental_weekly_typed=False):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
@@ -457,6 +457,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_s
 
     if type(typed_source) is not bool or (typed_source and private_archive is not None):
         raise ValueError("typed source is central saved Backtest only")
+    if type(experimental_weekly_typed) is not bool or (experimental_weekly_typed and not typed_source):
+        raise ValueError("weekly partition experiment requires typed central source")
     if pool.service!="reader":raise ValueError("market reader required")
     scope=dict(body,spot_source=None,option_archive="upstox_option")
     days=[first+timedelta(days=i) for i in range((last-first).days+1)]
@@ -475,7 +477,11 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_s
         if (first,last)!=_saved_window(body,today):
             raise ValueError("historical scope does not match archive bounds")
         from ..strategy.backtest_partition_input import read_partitioned_saved_history
-        data,receipt=read_partitioned_saved_history(pool,body,today=today,partition_days=28,
+        data,receipt=read_partitioned_saved_history(pool,body,today=today,
+            # Explicit private experiment: a smaller query may change
+            # which cap/invalid-evidence diagnostic wins, but cannot
+            # admit data or relax aggregate limits. Default stays 28.
+            partition_days=7 if experimental_weekly_typed else 28,
             **({"typed_source":True} if typed_source else {}))
         if data is None:
             # Preserve the saved route's existing unavailable receipt contract.
@@ -814,7 +820,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
-                       compressed_prices=False, typed_source=False):
+                       compressed_prices=False, typed_source=False, experimental_weekly_typed=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -822,6 +828,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     Compressed prices are an internal central-only opt-in; the ordinary
     saved strategy route stays eager until bounded source input is ready.
     Typed partition input is also an internal central-only opt-in.
+    Experimental weekly partitions are separate; existing typed/eager
+    scheduling and diagnostics stay unchanged unless expressly selected.
     """
     import json
     from copy import deepcopy
@@ -833,6 +841,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
         raise ValueError("compressed price model is central saved Backtest only")
     if type(typed_source) is not bool or (typed_source and (not auto or private_archive is not None)):
         raise ValueError("typed source is central saved Backtest only")
+    if type(experimental_weekly_typed) is not bool or (experimental_weekly_typed and not typed_source):
+        raise ValueError("weekly partition experiment requires typed central source")
     if auto:
         first,last=_saved_window(scope,today)
         validated=scope
@@ -857,6 +867,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     if auto:
         archive_kwargs={"private_archive":private_archive} if private_archive else {}
         if typed_source:archive_kwargs["typed_source"]=True
+        if experimental_weekly_typed:archive_kwargs["experimental_weekly_typed"]=True
         data,receipt=_automatic_history(pool,validated,first,last,today,**archive_kwargs)
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
