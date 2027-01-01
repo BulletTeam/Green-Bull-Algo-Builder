@@ -523,16 +523,22 @@ function savedBacktestPanel(s,row,crossSession=null){
     output.append(node('p',typeof r.input_snapshot_canonical_json==='string'&&typeof r.result.report?.settings_canonical_json==='string'?'Download reads the authoritative saved report, including exact model/revision JSON and numeric payload. Loaded model precision is not raw provider-count attestation. Matching source archive and engine required for replay.':'Legacy report: authoritative stored bytes remain downloadable, but exact producer input JSON or saved revision hash evidence may be unavailable.'));
    }
    const tradeHost=node('div',''),pager=node('div',''),chartHost=node('div','');let offset=0,chartSeq=0;
-   const openChart=async(index,leg)=>{
-    const gen=epoch,seq=++chartSeq;chartHost.replaceChildren(node('p','Reading saved chart…'));
+   const openChart=async(index,leg,button)=>{
+    const selectedTrade=r.result.trades[index];
+    const active=()=>selectedNow()&&output.contains(chartHost)&&tradeHost.contains(button)&&index>=offset&&index<offset+25;
+    if(!active()||!selectedTrade)return;
+    const gen=epoch,seq=++chartSeq;
+    const currentChart=()=>gen===epoch&&seq===chartSeq&&active();
+    const chartIdentity='Recorded trade #'+(index+1)+' · '+shown(selectedTrade.date)+' · '+shown(selectedTrade.in)+' · '+shown(selectedTrade.side)+(selectedTrade.basket?' · Leg '+(leg+1):'');
+    chartHost.replaceChildren(node('p','Reading saved chart… · '+chartIdentity));
     try{
      const chart=await api('/api/workspace/backtest/report/chart',{run_id:r.run_id,trade_index:index,leg_index:leg});
-     if(gen!==epoch||seq!==chartSeq||!attached()||!output.contains(chartHost))return;
+     if(!currentChart())return;
      if(!Array.isArray(chart.spot)||!Array.isArray(chart.prem)){
       chartHost.replaceChildren(node('p','Saved chart unavailable; no current dataset substituted.'));return;
      }
-     chartHost.replaceChildren(node('h4','Recorded historical chart · simulated trade'));
-     const selectedTrade=r.result.trades[index], cases=r.result.report?.settings?.cases,e=chart.case_evidence;
+     chartHost.replaceChildren(node('h4','Recorded historical chart · simulated trade'),node('p',chartIdentity));
+     const cases=r.result.report?.settings?.cases,e=chart.case_evidence;
      const names=Array.isArray(cases)?cases.map((c,i)=>c?.name===selectedTrade?.case?i:-1).filter(i=>i>=0):[];
      const hasIndex=selectedTrade?.case_index!=null,ci=hasIndex?selectedTrade.case_index:names.length===1?names[0]:-1;
      const identity=Number.isSafeInteger(ci)&&names.includes(ci)&&cases[ci]?.on===true;
@@ -575,9 +581,10 @@ function savedBacktestPanel(s,row,crossSession=null){
        {run_id:r.run_id,trade_index:index,leg_index:leg},'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json',verify,current);
       if(answer?.error&&current())chartHost.append(node('p',answer.error+' · chart download withheld.'));
      };chartHost.append(dl);
-    }catch(e){if(gen===epoch&&seq===chartSeq&&attached())chartHost.replaceChildren(node('p',e.message));}
+    }catch(e){if(currentChart())chartHost.replaceChildren(node('p',e.message+' · '+chartIdentity));}
    };
    const paint=()=>{
+    ++chartSeq;chartHost.replaceChildren();
     tradeHost.replaceChildren();pager.replaceChildren();
     const rows=r.result.trades.slice(offset,offset+25);
     if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
@@ -591,10 +598,10 @@ function savedBacktestPanel(s,row,crossSession=null){
     rows.forEach((t,i)=>tradeHost.append(savedTradeDetail(t,offset+i,archiveLabels)));
     if(r.run_id)rows.forEach((t,i)=>{
       const n=t.basket&&Array.isArray(t.legs)?t.legs.length:1;
-      for(let leg=0;leg<n;leg++){const index=offset+i,btn=node('button','Trade '+(index+1)+(n>1?' · Leg '+(leg+1):'')+' · Saved chart');btn.type='button';btn.onclick=()=>openChart(index,leg);tradeHost.append(btn);}
+      for(let leg=0;leg<n;leg++){const index=offset+i,btn=node('button','Trade '+(index+1)+(n>1?' · Leg '+(leg+1):'')+' · Saved chart');btn.type='button';btn.onclick=()=>openChart(index,leg,btn);tradeHost.append(btn);}
     });
     pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
-    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
+    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{if(!selectedNow()||!pager.contains(btn)||btn.disabled)return;offset+=delta;paint();};pager.append(btn);}
    };
    paint();output.append(tradeHost,pager,chartHost);
    for(const note of r.limitations||[])output.append(node('p',String(note)));
