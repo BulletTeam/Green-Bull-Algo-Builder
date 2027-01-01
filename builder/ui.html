@@ -4659,7 +4659,47 @@ function renderPresets() {
   const ta = h('textarea', {rows: 6, placeholder: 'এখানে JSON পেস্ট করে Import করুন', style: 'font-family:monospace;font-size:11px'});
   root.append(h('div', {class: 'card'}, h('div', {class: 'body', style: 'padding-top:12px'}, ta,
     h('button', {class: 'btn s', on: {click: () => { ta.value = JSON.stringify(S, null, 1); }}}, 'Export (বর্তমান সেটিং)'),
-    h('button', {class: 'btn s', on: {click: () => { try { S = fixSettings(JSON.parse(ta.value)); persist(); renderBuild(); showTab('build'); } catch (e) { alert('JSON ঠিক নেই: ' + e.message); } }}}, 'Import'),
+    h('button',{class:'btn s',type:'button','aria-label':'Import settings as new draft',on:{click:()=>{
+      if(librarySelection.busy||librarySelection.mode||META.vault!==V||CUR_TAB!=='pre'||!root.contains(ta))return;
+      const say=message=>{librarySelection.message=message;selectionStatus.textContent=message;};
+      if(typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY){say('Resolve browser draft recovery before importing settings.');return;}
+      const scope=META,priorDraft=S,priorJson=JSON.stringify(S),priorActive=VLT.active;
+      let imported,candidate,raw,activeRaw;
+      try{
+        const parsed=JSON.parse(ta.value),object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+        if(!object(parsed)||!['general','ind','cases'].some(k=>Object.hasOwn(parsed,k))||
+          ['general','ind'].some(k=>Object.hasOwn(parsed,k)&&!object(parsed[k]))||
+          (Object.hasOwn(parsed,'cases')&&(!Array.isArray(parsed.cases)||parsed.cases.some(c=>!object(c)||
+            ['entry','exit'].some(k=>Object.hasOwn(c,k)&&(!Array.isArray(c[k])||c[k].some(v=>!object(v))))))))
+          throw Error('Invalid settings shape');
+        if(typeof gbDraftCompatible==='function'&&(!gbDraftCompatible(parsed,META.defaults)||
+          (parsed.cases||[]).some(c=>!gbDraftCompatible(c,META.case)||
+            ['entry','exit'].some(k=>(c[k]||[]).some(v=>!gbDraftCompatible(v,META.slot))))))
+          throw Error('Invalid settings type');
+        imported=fixSettings(parsed);
+        candidate=JSON.stringify(imported);
+      }catch(_){say('Import not opened: invalid strategy JSON. Current draft unchanged.');return;}
+      try{raw=localStorage.getItem('ab_S2');activeRaw=localStorage.getItem('gb_active_id');}
+      catch(_){say('Browser draft storage unavailable; current draft unchanged.');return;}
+      if(!confirm('Import as a new working draft? This replaces the current draft without updating any saved strategy.'))return;
+      try{
+        if(META!==scope||META.vault!==V||CUR_TAB!=='pre'||!root.contains(ta)||S!==priorDraft||JSON.stringify(S)!==priorJson||
+          VLT.active!==priorActive||librarySelection.busy||librarySelection.mode||
+          (typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY)||
+          localStorage.getItem('ab_S2')!==raw||localStorage.getItem('gb_active_id')!==activeRaw){
+          say('Import not opened: the working draft or Library changed.');return;
+        }
+        // An imported configuration is a new draft, not an edit of the
+        // previously selected Library record. Clear identity before writing.
+        localStorage.removeItem('gb_active_id');
+        if(localStorage.getItem('gb_active_id')!==null)throw Error('Active pointer not cleared');
+        VLT.active=null;VLT.copyOrigin=null;VLT.copyDraft=null;
+        localStorage.setItem('ab_S2',candidate);
+        if(localStorage.getItem('ab_S2')!==candidate||localStorage.getItem('gb_active_id')!==null)throw Error('Draft write not confirmed');
+        S=imported;renderBuild();showTab('build');
+        $('#status').textContent='Imported new draft. Saved strategies unchanged.';
+      }catch(_){say('Import not confirmed. Saved strategies unchanged; keep this page open and resolve browser draft storage before retrying or reloading.');}
+    }}},'Import'),
     h('button', {class: 'btn d s', on: {click: () => { if (confirm('সব সেটিং ডিফল্টে ফেরাবেন?')) { S = fixSettings(META.defaults); persist(); setActive(null); renderBuild(); showTab('build'); } }}}, 'ডিফল্টে ফেরান'))));
   lockLibraryMoveControls(root);
 }
