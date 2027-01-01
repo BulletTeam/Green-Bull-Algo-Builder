@@ -488,7 +488,11 @@ class SecureDeskActivity : Activity() {
                     reader.onerror = () => { window[key] = {state:'failed'}; };
                     reader.onload = () => {
                         const value = String(reader.result);
-                        window[key] = {state:'ready', mime, size:blob.size, attachment:attachment || null, bytes:value.slice(value.indexOf(',')+1)};
+                        if (attachment && window.gbVerifiedNotebookExports?.get(url) !== attachment) {
+                            window[key] = {state:'failed'}; return;
+                        }
+                        window[key] = {state:'ready', mime, size:blob.size, attachment:attachment || null,
+                            attachmentUrl:attachment ? url : null, bytes:value.slice(value.indexOf(',')+1)};
                     };
                     reader.readAsDataURL(blob);
                 }).catch(() => { window[key] = {state:'failed'}; });
@@ -504,7 +508,7 @@ class SecureDeskActivity : Activity() {
             return
         }
         val key = JSONObject.quote(token)
-        web.evaluateJavascript("JSON.stringify(window[$key] || {state:'waiting'}, (k,v)=>k==='bytes'?undefined:v)") { encoded ->
+        web.evaluateJavascript("(() => {const x=window[$key]; if(x?.attachment && window.gbVerifiedNotebookExports?.get(x.attachmentUrl)!==x.attachment) return JSON.stringify({state:'failed'}); return JSON.stringify(x || {state:'waiting'}, (k,v)=>k==='bytes'?undefined:v);})()") { encoded ->
             if (isFinishing || isDestroyed || exportToken != token) return@evaluateJavascript
             val result = try { JSONObject(JSONTokener(encoded ?: "null").nextValue() as String) } catch (_: Exception) { null }
             when (result?.optString("state")) {
@@ -538,7 +542,7 @@ class SecureDeskActivity : Activity() {
         val key = JSONObject.quote(token)
         val encodedSize = ((size + 2) / 3) * 4
         val end = minOf(offset + 65536, encodedSize)
-        web.evaluateJavascript("window[$key]?.bytes?.slice($offset,$end) || ''") { encoded ->
+        web.evaluateJavascript("(() => {const x=window[$key]; if(x?.attachment && window.gbVerifiedNotebookExports?.get(x.attachmentUrl)!==x.attachment) return ''; return x?.bytes?.slice($offset,$end) || '';})()") { encoded ->
             if (isFinishing || isDestroyed || exportToken != token) return@evaluateJavascript
             val chunk = try { JSONTokener(encoded ?: "null").nextValue() as? String } catch (_: Exception) { null }
             if (chunk == null || chunk.length != end - offset) {

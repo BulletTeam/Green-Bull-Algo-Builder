@@ -18,6 +18,8 @@ class NativeNotebookExport(unittest.TestCase):
                       'size !in 1..262144', 'extensionMime[filename.substringAfterLast',
                       'actualHash != attachment.sha256', 'attachment?.filename', 'hasAttachment && attachment == null'):
             self.assertIn(token, DESK)
+        self.assertIn("window.gbVerifiedNotebookExports?.get(url) !== attachment", DESK)
+        self.assertEqual(DESK.count("window.gbVerifiedNotebookExports?.get(x.attachmentUrl)!==x.attachment"), 2)
         self.assertNotIn('"application/octet-stream"', DESK)
 
     def test_exact_reader_rejects_opaque_binary_and_unverified_pdf_jpeg(self):
@@ -28,7 +30,7 @@ class NativeNotebookExport(unittest.TestCase):
 const assert=require('node:assert/strict');const url='blob:https://desk.example/a';
 global.window={};global.location={origin:'https://desk.example'};let fixture;
 global.fetch=async()=>({ok:true,blob:async()=>fixture});
-global.FileReader=class{readAsDataURL(blob){this.result='data:'+blob.type+';base64,'+blob.data.toString('base64');this.onload();}};
+let revokeDuringRead=false;global.FileReader=class{readAsDataURL(blob){if(revokeDuringRead)window.gbVerifiedNotebookExports.clear();this.result='data:'+blob.type+';base64,'+blob.data.toString('base64');this.onload();}};
 function start(){""" + script + """}
 async function check(mime,metadata,size,expected){
   fixture={type:mime,size,data:Buffer.alloc(size)};window.gbVerifiedNotebookExports=new Map();
@@ -43,6 +45,7 @@ async function check(mime,metadata,size,expected){
   await check('application/pdf',null,8,'failed');
   await check('image/jpeg',null,8,'failed');
   await check('application/pdf',meta,8,'ready');
+  revokeDuringRead=true;await check('application/pdf',meta,8,'failed');revokeDuringRead=false;
   await check('application/pdf',{...meta,size_bytes:9},8,'failed');
   await check('application/pdf',{...meta,download_only:false},8,'failed');
   await check('application/pdf',{...meta,size_bytes:262145},262145,'failed');
