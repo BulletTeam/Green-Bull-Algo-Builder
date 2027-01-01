@@ -218,12 +218,19 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     return [dict(r) for r in rows]
 
 
-def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None,expiry_scope=None):
+def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None,expiry_scope=None,eligibility_counts=False):
     """Select archive inputs without modifying their original records.
 
     Only an automatic backtest with exact, paired session evidence can
     project a regular-session slice. All manual/raw archive reads stay strict.
+    The internal central eligibility pass returns exact (day, series) counts
+    instead of a second collection of raw observation dictionaries.
     """
+    if type(eligibility_counts) is not bool:
+        raise ValueError("invalid central eligibility count scope")
+    if eligibility_counts and (expiry_scope!=(first,last) or reviewed_days is None or
+            exact_keys is not None or scope["option_archive"]!="upstox_option"):
+        raise ValueError("invalid central eligibility count scope")
     if scope["option_archive"] is None:return [],[]
     # For a partition of one previously reviewed global interval, only
     # observation timestamps are narrowed. Keep the original whole-window
@@ -247,7 +254,7 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
     if reviewed_days is not None:
         if any(type(d) is not date or not first<=d<=last for d in reviewed_days):
             raise ValueError("invalid reviewed option days")
-        if not reviewed_days:return [],[]
+        if not reviewed_days:return [],{} if eligibility_counts else []
         day_clause=" AND b.trade_day=ANY(CAST(:reviewed_days AS date[]))"
         day_params["reviewed_days"]=sorted(reviewed_days)
     # Selection mirrors the existing Builder expiry horizon, but reads only
@@ -284,7 +291,7 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
             raise ValueError("unexpected exact setup option key")
         if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
         keys.add(key)
-    if not contracts:return [],[]
+    if not contracts:return [],{} if eligibility_counts else []
     stream=expiry_scope is not None
     batch=2048
     opts={"_option_stream_rows":batch} if stream else {}
@@ -299,7 +306,7 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
         if not stream and len(rows)>MAX_OPTION_ROWS:
             raise ValueError("historical option candle budget exceeded")
         previous=None
-        kept=[]
+        kept={} if eligibility_counts else []
         invalid=None
         # The old buffered read checked the raw cap before inspecting rows.
         # Count all rows (including excluded minutes and earlier invalid
@@ -324,7 +331,11 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
                         key=day.isoformat()
                         projected[key]=projected.get(key,0)+1
                     continue
-                kept.append(dict(r))
+                if eligibility_counts:
+                    key=(day,r["series_id"])
+                    kept[key]=kept.get(key,0)+1
+                else:
+                    kept.append(dict(r))
             except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
                 if not stream:raise
                 invalid=exc.with_traceback(None)
@@ -564,7 +575,11 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
         try:
             if private_archive is not None:
                 private_spot,contracts,options=private_archive(window["instrument"],reviewed_days,calendar,segment,today)
-            else:contracts,options=_option_rows(c,window,begin,end,reviewed_days=reviewed_days)
+            else:
+                # The central eligibility pass needs exact validated day/right
+                # counts only, not a second archive-sized collection of rows.
+                contracts,counts=_option_rows(c,window,begin,end,reviewed_days=reviewed_days,
+                    expiry_scope=(begin,end),eligibility_counts=True)
         except ValueError:return unavailable("exact_option_archive_proof_unavailable")
         # Require complete option-minute evidence for each right used by the
         # revision, not merely a row count or a different option side.
@@ -574,10 +589,11 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
         if not required or not required.issubset({"CE","PE"}):
             return unavailable("saved_strategy_option_scope_unverified")
         by_id={r["series_id"]:r["option_type"] for r in contracts}
-        counts={}
-        for bar in options:
-            key=(bar["trade_day"],bar["series_id"])
-            counts[key]=counts.get(key,0)+1
+        if private_archive is not None:
+            counts={}
+            for bar in options:
+                key=(bar["trade_day"],bar["series_id"])
+                counts[key]=counts.get(key,0)+1
         rights={}
         for (day,series),n in counts.items():
             if n==375:rights.setdefault(day,set()).add(by_id[series])
@@ -604,9 +620,9 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
             start-=timedelta(days=1)
     if not eligible:return unavailable("no_reviewed_fully_covered_session")
     if private_archive is None:
-        # The completed eligibility scan no longer uses these raw rows.
-        # Release the first read before the separately pinned engine proof.
-        del options, contracts, bar, spot
+        # Only compact eligibility evidence was retained; release it before
+        # the separately pinned raw archive/model proof.
+        del counts, contracts, spot
     # Prove the engine can evaluate the exact saved strategy over this whole
     # trailing window, rather than treating any archived option as a match.
     candidate=dict(instrument=window["instrument"],first=eligible[-1],last=eligible[0])
