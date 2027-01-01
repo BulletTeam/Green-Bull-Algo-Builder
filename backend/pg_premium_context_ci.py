@@ -99,6 +99,8 @@ def exercise_premium_context(pools,root):
         assert found.status_code==200,found.text
         result=found.json()
         assert result==seal_page(result) and result["option_archive"]=="upstox_option" and not result["execution_eligible"]
+        assert review["cases"][0]["entry_research_conditions"]==result["cases"][0]["entry_conditions"]
+        print("ORDERED SAVED RULE PROJECTION PG PASS: independent owner revision review matches exact scanner rules",flush=True)
         first_case,second_case=[d["cases"][0] for d in result["days"]]
         for current in (first_case,second_case):
             assert current["state"]=="spot_condition_matches" and current["matches"]==3
