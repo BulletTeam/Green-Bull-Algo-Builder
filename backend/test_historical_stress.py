@@ -26,6 +26,10 @@ class HistoricalStress(unittest.TestCase):
         self.assertEqual(matrix["normal"]["normal"],371)
         self.assertEqual(matrix["normal"]["unavailable"],4)
         self.assertEqual(sum(sum(row.values()) for row in matrix.values()),375)
+        timeline=report["intraday_timeline"];self.assertEqual(len(timeline["blocks"]),25)
+        self.assertEqual(timeline["blocks"][0]["available_window_buckets"],{"1":15,"5":11})
+        self.assertEqual(timeline["blocks"][1]["available_window_buckets"],{"1":15,"5":15})
+        self.assertTrue(all(b["primary_counts"]["normal"]==15 for b in timeline["blocks"]))
         self.assertEqual(report["event_count"],0)
         self.assertEqual(report["threshold_episodes"]["state"],"observed_complete_grid")
         self.assertEqual(report["threshold_episodes"]["episode_count"],0)
@@ -231,6 +235,74 @@ for(const alter of [
         completed=subprocess.run([executable],input=data+helper+script,text=True,capture_output=True,timeout=15)
         self.assertEqual(completed.returncode,0,completed.stderr)
         self.assertIn("const agreement=historicalWindowAgreement(r)",JS)
+
+
+    def timeline_report(self):
+        return self.report([self.bar(555+2*i,100,97) for i in range(60)]+[self.bar(929,100,103)])
+
+    def test_whole_session_timeline_includes_older_thresholds_and_empty_blocks(self):
+        r=self.timeline_report();t=r["intraday_timeline"];blocks=t["blocks"]
+        self.assertEqual(t["state"],"observed_partial_grid")
+        self.assertEqual(len(blocks),25);self.assertEqual(t["grid_buckets"],375)
+        start=(self.base+555)*60000-19800000
+        self.assertEqual([(b["start_ms"],b["end_exclusive_ms"]) for b in blocks],
+                         [(start+i*900000,start+(i+1)*900000) for i in range(25)])
+        self.assertEqual(r["event_count"],61);self.assertEqual(len(r["events"]),50)
+        self.assertEqual(blocks[0]["threshold_directions"],{"up":0,"down":8})
+        self.assertTrue(all(e["last_ms"]>=blocks[0]["end_exclusive_ms"] for e in r["events"]))
+        self.assertEqual(blocks[0]["observed_buckets"],8)
+        self.assertEqual(blocks[0]["missing_buckets"],7)
+        self.assertEqual(blocks[0]["available_window_buckets"],{"1":8,"5":0})
+        self.assertEqual(blocks[12]["primary_counts"],dict(normal=0,warning=0,critical=0,unavailable=15))
+        self.assertEqual(blocks[-1]["threshold_directions"],{"up":1,"down":0})
+        self.assertEqual(sum(b["observed_buckets"] for b in blocks),61)
+        self.assertEqual(sum(b["missing_buckets"] for b in blocks),314)
+        for k,n in r["primary_counts"].items():
+            self.assertEqual(sum(b["primary_counts"][k] for b in blocks),n)
+        self.assertFalse(any(t[k] for k in ("live","execution_eligible","uptime_measured","detection_latency_measured","independent_market_events")))
+
+    def test_timeline_abstains_for_invalid_or_unavailable_scope(self):
+        for r in (self.report([]),self.report([self.bar(555,0,0)]),self.report([self.bar(200)]),
+                  self.report([self.bar(555)],dict(status="unknown",source_review=None)),
+                  self.report([],dict(status="closed",spans=[],source_review={"fixture":True}))):
+            t=r["intraday_timeline"];self.assertEqual(t["state"],"unavailable")
+            self.assertEqual(t["blocks"],[]);self.assertIsNone(t["grid_buckets"])
+
+    def test_actual_timeline_renderer_checks_full_grid_and_visible_tail(self):
+        import json,shutil,subprocess
+        from gb_backend.web.desk.historical_stress_view import JS
+        executable=shutil.which("node")
+        if not executable:self.skipTest("Node required for historical timeline renderer")
+        helper=JS[JS.index("function historicalIntradayTimeline("):JS.index("function historicalStressForm(")]
+        data="const receipt="+json.dumps(self.timeline_report(),allow_nan=False)+";\n"
+        script=r"""
+const a=require('node:assert/strict'),t=historicalIntradayTimeline(receipt);
+a.equal(t.state,'observed_partial_grid');a.equal(t.rows.length,25);
+a.match(t.summary,/61 stored \/ 314 missing minutes/);
+a.match(t.summary,/not uptime, market events or detection latency/);
+a.equal(t.rows[0][8],8);a.equal(t.rows[0][1],'Partial stored block');
+a.equal(t.rows[12][1],'No stored minutes');a.equal(t.rows[24][7],1);
+for(const change of [
+ r=>r.intraday_timeline.blocks.pop(),
+ r=>r.intraday_timeline.blocks[1].start_ms-=60000,
+ r=>r.intraday_timeline.blocks[0].end_exclusive_ms+=60000,
+ r=>r.intraday_timeline.blocks[0].primary_counts.critical--,
+ r=>r.intraday_timeline.blocks[12].available_window_buckets['5']=1,
+ r=>r.intraday_timeline.blocks[24].threshold_directions={up:0,down:1},
+ r=>r.intraday_timeline.uptime_measured=true,
+ r=>r.intraday_timeline.detection_latency_measured=true,
+ r=>r.window_counts['1'].unavailable--,
+ r=>r.calendar_source_reviewed=false,
+ r=>r.events[0].last_ms=r.events[1].last_ms,
+ r=>r.event_count++
+]){
+ const bad=structuredClone(receipt);change(bad);
+ const result=historicalIntradayTimeline(bad);a.equal(result.state,'unavailable');a.equal(result.rows.length,0);
+}
+"""
+        completed=subprocess.run([executable],input=data+helper+script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(completed.returncode,0,completed.stderr)
+        self.assertIn("const timeline=historicalIntradayTimeline(r)",JS)
 
 
 if __name__=="__main__":unittest.main()
