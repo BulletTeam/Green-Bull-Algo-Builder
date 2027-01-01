@@ -236,6 +236,9 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                     previous = pair
                 missing_options.update(days - present)
                 options.extend(part)
+                # Drop the now-redundant transport list and validation set.
+                # The accumulation below owns its row references.
+                del part, seen
                 excluded.update(part_excluded)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
                 return invalid_options("history_unavailable")
@@ -254,7 +257,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         # independent of partition layout. No changes to the input price math.
         options.sort(key=lambda r: (r["series_id"], r["ts"], r["revision_epoch"]))
         data, receipt = history._dataset_receipt(
-            scope, spot, contracts, options, calendar_verified=True,
+            scope, spot, contracts, options, consume_rows=True, calendar_verified=True,
             source_policy="one_complete_spot_archive",
             reviewed_open_dates=sorted(d.isoformat() for d in reviewed),
             calendar_evidence=witness, reviewed_spot_minutes=len(spot),

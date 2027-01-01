@@ -368,19 +368,31 @@ def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None,premium_
     return data,receipt
 
 
-def _dataset_receipt(scope,spot,contracts,options,**coverage):
+def _dataset_receipt(scope,spot,contracts,options,*,consume_rows=False,**coverage):
     # Preserve exact integers and unknown fields in the evidence digest, even
     # when the existing numeric engine cannot exactly represent those values.
-    data=dict(scope=scope,spot=[_canonical_row(r) for r in spot],
-              contracts=contracts,options=[_canonical_row(r) for r in options])
+    # Count raw evidence before any Decimal/date conversion.
+    counts=dict(spot_volume_unknown=sum(r["volume"] is None for r in spot),
+                option_volume_unknown=sum(r["volume"] is None or r["volume_zero_ambiguous"] for r in options),
+                option_oi_unknown=sum(r["oi"] is None or r["oi_zero_ambiguous"] for r in options),
+                option_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in options),
+                option_oi_precision_limited=sum(r["oi"] is not None and r["oi"]>MAX_EXACT_FLOAT_INT for r in options))
+    if consume_rows:
+        # Only the partition reader passes its private accumulation lists.
+        # Replace each reference, never mutate a raw row or retain two
+        # full collections of Decimal and canonical string-valued rows.
+        for rows in (spot,options):
+            for i,row in enumerate(rows):
+                rows[i]=_canonical_row(row)
+        canonical_spot,canonical_options=spot,options
+    else:
+        canonical_spot=[_canonical_row(r) for r in spot]
+        canonical_options=[_canonical_row(r) for r in options]
+    data=dict(scope=scope,spot=canonical_spot,contracts=contracts,options=canonical_options)
     receipt=dict(scope=scope,spot_rows=len(spot),option_contracts=len(contracts),option_rows=len(options),
                  state="no_spot_history" if not spot else "no_option_history" if scope["option_archive"] and not options else "stored_history",
-                 dataset_sha256=streamed_dataset_digest(dict(data,coverage=coverage)) if coverage else streamed_dataset_digest(data),spot_volume_unknown=sum(r["volume"] is None for r in spot),
-                 option_volume_unknown=sum(r["volume"] is None or r["volume_zero_ambiguous"] for r in options),
-                 option_oi_unknown=sum(r["oi"] is None or r["oi_zero_ambiguous"] for r in options),
-                 option_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in options),
-                 option_oi_precision_limited=sum(r["oi"] is not None and r["oi"]>MAX_EXACT_FLOAT_INT for r in options),
-                 live=False,execution_eligible=False,coverage_verified=False,calendar_verified=False)
+                 dataset_sha256=streamed_dataset_digest(dict(data,coverage=coverage)) if coverage else streamed_dataset_digest(data),
+                 **counts,live=False,execution_eligible=False,coverage_verified=False,calendar_verified=False)
     return data,{**receipt,**coverage}
 
 
