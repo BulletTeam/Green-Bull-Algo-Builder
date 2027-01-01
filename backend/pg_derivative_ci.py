@@ -502,6 +502,12 @@ def exercise_automatic_saved_backtest(pools,root,archive):
     assert segmented is not None and segmented==monolithic
     assert split_receipt==mono_receipt and split_receipt["spot_rows"]==375
     assert split_receipt["option_rows"]>0 and not split_receipt["execution_eligible"]
+    # Private typed source is explicitly opt-in and never returns the
+    # materialized options collection. The real PG receipt is identical.
+    typed_data,typed_receipt=read_partitioned_saved_history(
+        pools["reader"],partition_scope,today=clock,partition_days=1,typed_source=True)
+    assert typed_receipt==split_receipt and "options" not in typed_data
+    assert typed_data["spot"]==segmented["spot"] and typed_data["contracts"]==segmented["contracts"]
     # Compare to the original canonical encoder independently; comparing the
     # two receipt readers alone would also pass if both hashed different bytes.
     coverage_keys={"calendar_verified","source_policy","reviewed_open_dates","calendar_evidence",
@@ -541,7 +547,27 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         assert eager["_completed_charts"] and all(c.get("spot") and c.get("prem")
                                                  for c in eager["_completed_charts"].values())
         print("CENTRAL COMPRESSED MODEL OPT-IN PG PASS: eager and compact actual engine, exact report and chart parity",flush=True)
-        del eager,compact
+        typed_result=bh.run_saved_backtest(pools["reader"],model_saved,partition_scope,today=clock,
+                                      capture_report=True,compressed_prices=True,typed_source=True)
+        assert typed_result==eager and typed_result["_completed_charts"]
+        import algo_builder as model_engine
+        previous_tf=model_engine.BASE_TF
+        try:
+            model_engine.BASE_TF=1
+            eager_model=bh.builder_input(segmented,model_engine)
+            sink=typed_data["_typed_series"]
+            by_id={r["series_id"]:model_engine.day_int(r["expiry"]) for r in segmented["contracts"]}
+            assert {(by_id[d.series_id],day) for d in sink.descriptors() for day in d.trade_days}=={
+                (by_id[r["series_id"]],r["trade_day"]) for r in segmented["options"]}
+            typed_model=bh.builder_input(typed_data,model_engine,compressed_prices=True,typed_series=sink)
+            assert model_engine.replay_dataset_digest(eager_model)==model_engine.replay_dataset_digest(typed_model)
+            assert eager_model.exp_lot==typed_model.exp_lot and eager_model.exp_range==typed_model.exp_range
+            assert sink.storage_info()["state"]=="consumed"
+            assert sink.storage_info()["remaining_typed_payload_bytes"]==0
+        finally:
+            model_engine.BASE_TF=previous_tf
+        print("CENTRAL TYPED SOURCE OPT-IN PG PASS: exact canonical receipt, model digest, expiry evidence, actual saved trades and charts, no raw options list",flush=True)
+        del eager,compact,typed_result,eager_model,typed_model,typed_data
         preflight=alice.post("/api/workspace/backtest/coverage",json=identity)
         assert preflight.status_code==200,preflight.text
         coverage=preflight.json()
