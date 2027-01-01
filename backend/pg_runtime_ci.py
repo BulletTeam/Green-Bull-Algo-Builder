@@ -2012,6 +2012,13 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_visible_workbook_browser import exercise_visible_workbook_browser
         exercise_visible_workbook_browser(pools,directory,Path(tmp.name))
+        from test_backtest_source_generation_pg import exercise_backtest_source_generation
+        market_fixture_admin=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,
+            host="127.0.0.1",port=port,database="gb_market"),hide_parameters=True)
+        try:
+            exercise_backtest_source_generation(market_fixture_admin,pools["reader"],pools["ingest"])
+        finally:
+            market_fixture_admin.dispose()
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
@@ -2025,9 +2032,15 @@ def main():
         # Capture only disposable fixture catalog definitions, not stored data.
         # Report the precise object difference if logical restore is unequal.
         source_sections={}
+        generation_query="""SELECT domain,scope,day,generation
+            FROM gb_market.backtest_source_generations ORDER BY domain,scope,day"""
+        source_generations=None
         for target,dbname in DATABASES.items():
             with psycopg.connect(dbname=dbname,**args) as source:
                 source_sections[target]=pg_backup.schema_sections(source,target)
+                if target=="market":
+                    source_generations=source.execute(generation_query).fetchall()
+        assert source_generations
         def inspect_restore(conn,target,database,revision=None):
             result=original_inspect(conn,target,database,revision)
             if database.startswith("gb_rehearsal_") and result!=receipt["databases"][target]["schema_sha256"]:
@@ -2039,6 +2052,8 @@ def main():
                         print("RESTORE SCHEMA DIFF",target,section,
                               "source only",sorted(before-after)[:5],
                               "restored only",sorted(after-before)[:5],flush=True)
+            if target=="market" and database.startswith("gb_rehearsal_"):
+                assert conn.execute(generation_query).fetchall()==source_generations
             if target=="core" and database.startswith("gb_rehearsal_"):
                 rows=conn.execute("""SELECT content,size_bytes,sha256 FROM gb_private.lab_attachments
                     WHERE filename='evidence.txt'""").fetchall()
