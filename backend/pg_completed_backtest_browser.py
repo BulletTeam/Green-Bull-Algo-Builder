@@ -71,14 +71,21 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
     unavailable = False
 
     def availability(_pool, saved, **_kw):
-        return dict(strategy_id=saved["strategy_id"], snapshot_hash=saved["snapshot_hash"],
+        coverage = dict(strategy_id=saved["strategy_id"], snapshot_hash=saved["snapshot_hash"],
                     instrument=saved["instrument"], state="unavailable" if unavailable else "verified",
                     reason="missing_archived_spot_minutes" if unavailable else None,
                     max_days=None if unavailable else len(dates),
                     covered_dates=[] if unavailable else list(reversed(dates)),
                     through_date=None if unavailable else dates[-1],
                     coverage_token=None if unavailable else "c"*64,
-                    spot_source="legacy_gb_spot", execution_eligible=False, live_orders_enabled=False)
+                    spot_source="legacy_gb_spot", dataset_sha256=receipt["dataset_sha256"],
+                    execution_eligible=False, live_orders_enabled=False)
+        # The browser fixture supplies synthetic coverage, but the Run's
+        # private candidate must come from the actual shared engine.
+        if not unavailable and _kw.get("full_window_request") == (len(dates), coverage["coverage_token"]):
+            coverage["_full_window_candidate"]=history.run_saved_backtest(_pool,saved,
+                dict(instrument="N50",first=dates[0],last=dates[-1]),capture_report=True)
+        return coverage
 
     def synthetic_history(*_a, **_kw):
         if unavailable:
