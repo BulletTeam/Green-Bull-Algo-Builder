@@ -171,13 +171,22 @@ def exercise_derivatives(pools,root):
     from gb_backend.database import builder_history as bh
     from unittest.mock import patch as spy_patch
     f,l=dt.date.fromisoformat(FIRST),dt.date.fromisoformat(LAST)
+    cursor_witness=[]
+    original_query=bh.q
+    def witnessed_query(c,sql,**params):
+        result=original_query(c,sql,**params)
+        if "ORDER BY b.series_id,b.ts,b.revision_epoch LIMIT :cap" in sql:
+            cursor_witness.append((getattr(result.cursor,"name",None),
+                                  dict(result.context.execution_options),result))
+        return result
     with read.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        expected_contracts,expected_rows=bh._option_rows(c,dataset_request,f,l)
+        with spy_patch.object(bh,"q",side_effect=witnessed_query):
+            expected_contracts,expected_rows=bh._option_rows(c,dataset_request,f,l)
         actual_contracts={};actual_rows=[]
         partition_day=f
         while partition_day<=l:
-            with spy_patch.object(bh,"q",wraps=bh.q) as queries:
+            with spy_patch.object(bh,"q",side_effect=witnessed_query) as queries:
                 these_contracts,these_rows=bh._option_rows(
                     c,dataset_request,partition_day,partition_day,expiry_scope=(f,l))
             assert len(queries.call_args_list)==2,queries.call_args_list
@@ -194,6 +203,23 @@ def exercise_derivatives(pools,root):
         assert actual_contracts=={r["series_id"]:r for r in expected_contracts}
         assert sorted(actual_rows,key=lambda r:(r["series_id"],r["ts"],r["revision_epoch"]))==expected_rows
         assert len(actual_rows)==n
+        assert len(cursor_witness)==(l-f).days+2
+        name,opts,_=cursor_witness[0]
+        assert not name and not opts.get("stream_results") and not opts.get("yield_per"),(name,opts)
+        for name,opts,result in cursor_witness[1:]:
+            assert isinstance(name,str) and name,("partition must use psycopg named cursor",name)
+            assert opts.get("yield_per")==opts.get("max_row_buffer")==2048
+            assert opts.get("stream_results") is True and result.closed
+        # Real overflow must fail with the bounded raw-cap reason, close its
+        # server cursor, and not poison the existing read-only transaction.
+        with spy_patch.object(bh,"MAX_OPTION_ROWS",1),spy_patch.object(bh,"q",side_effect=witnessed_query):
+            try:bh._option_rows(c,dataset_request,f,f,expiry_scope=(f,l))
+            except ValueError as exc:assert str(exc)=="historical option candle budget exceeded",str(exc)
+            else:raise AssertionError("oversized streamed option rows admitted")
+        name,opts,result=cursor_witness[-1]
+        assert name and result.closed and opts.get("yield_per")==2048
+        assert c.exec_driver_sql("SELECT 1").scalar_one()==1
+    print("BOUNDED OPTION STREAM CURSOR PG PASS: named partition cursor, fixed 2048 batch, exact raw rows, overflow closure and ordinary reader unchanged",flush=True)
     print("BOUNDED OPTION PARTITION SQL PASS: local observation timestamps, global expiry horizon, exact retained rows",flush=True)
     print("BUILDER HISTORY PASS: exact canonical PostgreSQL sources, shared engine input, unknown liquidity and no fallback",flush=True)
     # Existing historical pricing/OI/levels engine now reads the central
