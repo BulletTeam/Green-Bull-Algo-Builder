@@ -74,6 +74,18 @@ def exercise_model_snapshot_storage(pools,admin):
         options=dict(payload_budget=1024*1024,frame_budget=1024,capacity_admitted=True)
         def begin(b=binding,r=receipt,opts=options):
             return store.begin(workspace,owner,r,b,expected,**opts)
+        # Private quota/counter relations have default owner-only ACLs, and
+        # are inaccessible to ordinary scoped users. pg_dump restore must
+        # preserve this canonical representation without fingerprint changes.
+        for table in ("model_snapshot_quota","model_snapshot_owner_usage","model_snapshot_attempt_usage"):
+            def read_private():
+                with workspace.workspace(owner) as c:
+                    c.execute(text(f"SELECT count(*) FROM gb_private.{table}"))
+            _reject(read_private,(DBAPIError,))
+        with admin.begin() as c:
+            assert c.execute(text("""SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=\'gb_private\' AND c.relname IN (\'model_snapshot_quota\',\'model_snapshot_owner_usage\',\'model_snapshot_attempt_usage\')
+                AND c.relacl IS NULL""")).scalar_one()==3
         # Migration cannot allocate storage by default. Explicit test-only
         # quota config uses the disposable admin connection, never runtime.
         _reject(begin,(DBAPIError,))

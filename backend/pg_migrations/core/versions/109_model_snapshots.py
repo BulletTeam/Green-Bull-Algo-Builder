@@ -177,8 +177,29 @@ def upgrade():
     op.execute("CREATE TRIGGER freeze_model_snapshot BEFORE INSERT ON gb_private.model_snapshot_frozen FOR EACH ROW EXECUTE FUNCTION gb_private.freeze_model_snapshot()")
     for function in ("reserve_model_snapshot","append_model_snapshot_frame","freeze_model_snapshot"):
         op.execute(f"REVOKE ALL ON FUNCTION gb_private.{function}() FROM PUBLIC,gb_identity_runtime,gb_account_admin,gb_core_runtime")
-    for table in ("model_snapshot_quota","model_snapshot_owner_usage","model_snapshot_attempt_usage"):
-        op.execute(f"REVOKE ALL ON gb_private.{table} FROM PUBLIC,gb_identity_runtime,gb_account_admin,gb_core_runtime")
+    # Ordinary PostgreSQL table defaults are owner-only. Preserve default
+    # NULL ACLs for these internal relations: pg_dump/restore normalizes
+    # explicit owner-only ACLs to NULL and exact schema rehearsal must match.
+    # Abort if a deployment has unexpected default grants or role inheritance;
+    # do not silently grant access or relax the backup fingerprint.
+    op.execute("""DO $$
+        DECLARE t text; runtime_role text;
+        BEGIN
+            FOREACH t IN ARRAY ARRAY['model_snapshot_quota','model_snapshot_owner_usage','model_snapshot_attempt_usage']
+            LOOP
+                IF EXISTS(SELECT 1 FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='gb_private' AND c.relname=t AND c.relacl IS NOT NULL)
+                THEN RAISE EXCEPTION 'unexpected ACL on private snapshot quota relation'; END IF;
+                FOREACH runtime_role IN ARRAY ARRAY['gb_identity_runtime','gb_account_admin','gb_core_runtime']
+                LOOP
+                    IF pg_catalog.has_table_privilege(runtime_role,
+                        pg_catalog.format('gb_private.%I',t),
+                        'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    THEN RAISE EXCEPTION 'unexpected runtime access to private snapshot quota relation'; END IF;
+                END LOOP;
+            END LOOP;
+        END $$""")
     scope = "owner_id=nullif(current_setting('gb.user_id',true),'')::uuid"
     attempt_scope = "attempt_id::text=nullif(current_setting('gb.model_snapshot_attempt_id',true),'')"
     for table in ("model_snapshot_attempts","model_snapshot_frames","model_snapshot_frozen","model_snapshot_seals"):
