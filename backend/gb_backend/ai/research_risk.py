@@ -1,5 +1,5 @@
 """Descriptive risk metrics on bounded, validated daily observations."""
-from decimal import Decimal as D, DecimalException, localcontext
+from decimal import Decimal as D, DecimalException, localcontext, Context, ROUND_HALF_EVEN
 from .instrument_research import MAX_BARS, _validated_ohlc
 
 
@@ -36,8 +36,8 @@ def risk_metrics(rows):
 
 
 def _calculate(close,high,low):
-    with localcontext() as ctx:
-        ctx.prec = 40
+    # Match the canonical summary regardless of the caller's Decimal context.
+    with localcontext(Context(prec=40,rounding=ROUND_HALF_EVEN)):
         def fmt(v):
             return None if v is None else format(v.quantize(D('0.0001')), 'f')
         def mean(v):
