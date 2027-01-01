@@ -125,6 +125,67 @@ function historicalWindowAgreement(r){
   ' distinct threshold buckets from 375 reviewed grid minutes. Concurrence is not independent market event evidence, accuracy or latency.',
   rows:keys.map((a,i)=>[labels[i],...keys.map(b=>m[a][b])]),headers:['1m ↓ / 5m →',...labels]};
 }
+function historicalIntradayTimeline(r){
+ const unavailable=()=>({state:'unavailable',summary:'Whole-session archived timeline unavailable; missing evidence is not a normal market.',rows:[]});
+ const x=r?.intraday_timeline,states=['normal','warning','critical','unavailable'];
+ const partial=r?.state==='stored_with_gaps',count=(n,max=375)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
+ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
+ if(!x||!['stored_with_gaps','stored_complete_grid'].includes(r?.state)||
+    x.state!==(partial?'observed_partial_grid':'observed_complete_grid')||
+    x.scope!=='reviewed_regular_session_fixed_15_minute_grid'||x.grid_buckets!==375||
+    x.live!==false||x.execution_eligible!==false||x.uptime_measured!==false||
+    x.detection_latency_measured!==false||x.independent_market_events!==false||
+    r.expected_minutes!==375||r.coverage_verified!==!partial||r.calendar_source_reviewed!==true||
+    r.calendar_status!=='open'||r.unexpected_minutes!==0||
+    !count(r.observed_minutes)||!count(r.missing_minutes)||r.observed_minutes+r.missing_minutes!==375||
+    (r.missing_minutes>0)!==partial||!exact(r.primary_counts,states)||!states.every(k=>count(r.primary_counts[k]))||
+    !exact(r.window_counts,['1','5'])||!['1','5'].every(w=>exact(r.window_counts[w],states)&&states.every(k=>count(r.window_counts[w][k]))&&
+       Object.values(r.window_counts[w]).reduce((a,b)=>a+b,0)===375)||
+    !Array.isArray(x.blocks)||x.blocks.length!==25||!count(r.event_count)||
+    !Array.isArray(r.events)||r.events.length!==Math.min(r.event_count,50))return unavailable();
+ const start=Date.parse(r.day+'T09:15:00+05:30'),end=start+375*60000;
+ if(!Number.isSafeInteger(start))return unavailable();
+ const stamp=t=>new Date(t).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false});
+ const sums=Object.fromEntries(states.map(k=>[k,0])),available={'1':0,'5':0},rows=[];
+ let observed=0,missing=0,up=0,down=0,last=-1;
+ for(const e of r.events){
+  if(!e||!Number.isSafeInteger(e.last_ms)||e.last_ms%60000!==0||e.last_ms<start||e.last_ms>=end||e.last_ms<=last||
+     !['warning','critical'].includes(e.state)||!['up','down'].includes(e.direction))return unavailable();
+  last=e.last_ms;
+ }
+ for(const [i,b] of x.blocks.entries()){
+  const lo=start+i*900000,hi=lo+900000;
+  if(!b||b.start_ms!==lo||b.end_exclusive_ms!==hi||b.grid_buckets!==15||
+     !count(b.observed_buckets,15)||!count(b.missing_buckets,15)||b.observed_buckets+b.missing_buckets!==15||
+     !exact(b.primary_counts,states)||!states.every(k=>count(b.primary_counts[k],15))||
+     Object.values(b.primary_counts).reduce((a,v)=>a+v,0)!==15||b.primary_counts.unavailable!==b.missing_buckets||
+     !exact(b.threshold_directions,['up','down'])||!['up','down'].every(k=>count(b.threshold_directions[k],15))||
+     b.threshold_directions.up+b.threshold_directions.down!==b.primary_counts.warning+b.primary_counts.critical||
+     !exact(b.available_window_buckets,['1','5'])||!['1','5'].every(k=>count(b.available_window_buckets[k],15))||
+     b.available_window_buckets['1']!==b.observed_buckets||b.available_window_buckets['5']>b.observed_buckets)return unavailable();
+  const tail=r.events.filter(e=>e.last_ms>=lo&&e.last_ms<hi);
+  const fullyVisible=r.event_count<=50||lo>=r.events[0]?.last_ms;
+  for(const k of ['warning','critical']){
+   const n=tail.filter(e=>e.state===k).length;if(n>b.primary_counts[k]||(fullyVisible&&n!==b.primary_counts[k]))return unavailable();
+  }
+  for(const k of ['up','down']){
+   const n=tail.filter(e=>e.direction===k).length;if(n>b.threshold_directions[k]||(fullyVisible&&n!==b.threshold_directions[k]))return unavailable();
+  }
+  for(const k of states)sums[k]+=b.primary_counts[k];
+  for(const k of ['1','5'])available[k]+=b.available_window_buckets[k];
+  observed+=b.observed_buckets;missing+=b.missing_buckets;
+  up+=b.threshold_directions.up;down+=b.threshold_directions.down;
+  const label=b.observed_buckets===0?'No stored minutes':b.missing_buckets?'Partial stored block':'Complete stored block';
+  rows.push([stamp(lo)+'–'+stamp(hi),label,b.observed_buckets,b.missing_buckets,
+   b.primary_counts.normal,b.primary_counts.warning,b.primary_counts.critical,
+   b.threshold_directions.up,b.threshold_directions.down,b.available_window_buckets['1'],b.available_window_buckets['5']]);
+ }
+ if(observed!==r.observed_minutes||missing!==r.missing_minutes||states.some(k=>sums[k]!==r.primary_counts[k])||
+    ['1','5'].some(k=>available[k]!==375-r.window_counts[k].unavailable)||up+down!==r.event_count)return unavailable();
+ return {state:x.state,summary:'25 fixed 15-minute blocks · '+observed+' stored / '+missing+' missing minutes; '+
+   up+' up / '+down+' down primary threshold buckets across the complete reviewed grid. End times exclusive; window availability counts completed observations, not uptime, market events or detection latency.',
+   rows,headers:['Block IST (end exclusive)','Stored evidence','Observed','Missing','Normal','Warning','Critical','Up threshold','Down threshold','1m available','5m available']};
+}
 function historicalStressForm(prefix,request,context){
  const form=document.getElementById(prefix+'Form'),status=document.getElementById(prefix+'Status'),host=document.getElementById(prefix+'Result');
  let revision=0;
@@ -157,6 +218,9 @@ function historicalStressForm(prefix,request,context){
    if(r.window_counts&&r.primary_counts)table('Minute classifications',['Window',...states],
       [['Primary',...states.map(k=>r.primary_counts[k])],...['1','5'].map(w=>[w+' minute',...states.map(k=>r.window_counts[w][k])])]);
    const stamp=x=>new Date(x).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+   const timeline=historicalIntradayTimeline(r);
+   append('p',timeline.summary);
+   if(timeline.rows.length)table('Whole-session intraday archive timeline',timeline.headers,timeline.rows);
    const agreement=historicalWindowAgreement(r);
    append('p',agreement.summary);
    if(agreement.rows.length)table('Same-minute 1m / 5m window classification matrix',agreement.headers,agreement.rows);

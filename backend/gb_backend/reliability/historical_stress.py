@@ -66,6 +66,52 @@ def _window_agreement(matrix, windows, primary, *, partial):
                 independent_market_events=False,execution_eligible=False,live=False)
 
 
+TIMELINE_SCOPE="reviewed_regular_session_fixed_15_minute_grid"
+
+
+def _timeline_unavailable():
+    return dict(state="unavailable",scope=TIMELINE_SCOPE,blocks=[],grid_buckets=None,
+                live=False,execution_eligible=False,uptime_measured=False,
+                detection_latency_measured=False,independent_market_events=False)
+
+
+def _timeline_block(start):
+    return dict(start_ms=start,end_exclusive_ms=start+15*60000,
+                grid_buckets=15,observed_buckets=0,missing_buckets=0,
+                primary_counts=_counts(),threshold_directions={"up":0,"down":0},
+                available_window_buckets={"1":0,"5":0})
+
+
+def _timeline_record(block, state, seen, event, *, stored):
+    block["observed_buckets" if stored else "missing_buckets"]+=1
+    block["primary_counts"][state]+=1
+    if event is not None:
+        block["threshold_directions"][event["direction"]]+=1
+    for key in ("1","5"):
+        if seen.get(key,"unavailable")!="unavailable":
+            block["available_window_buckets"][key]+=1
+
+
+def _timeline(blocks,primary,windows,missing,*,partial):
+    """A fixed completed-minute grid, not service uptime or event timing."""
+    if (len(blocks)!=25 or sum(b["missing_buckets"] for b in blocks)!=missing or
+            any(b["observed_buckets"]+b["missing_buckets"]!=15 or
+                sum(b["primary_counts"].values())!=15 or
+                b["primary_counts"]["unavailable"]!=b["missing_buckets"] or
+                b["available_window_buckets"]["1"]!=b["observed_buckets"] or
+                not 0<=b["available_window_buckets"]["5"]<=b["observed_buckets"] or
+                sum(b["threshold_directions"].values())!=b["primary_counts"]["warning"]+b["primary_counts"]["critical"]
+                for b in blocks) or
+            any(sum(b["primary_counts"][state] for b in blocks)!=primary[state] for state in STATES) or
+            any(sum(b["available_window_buckets"][key] for b in blocks)!=375-windows[key]["unavailable"]
+                for key in ("1","5"))):
+        raise ValueError("historical timeline partition mismatch")
+    return dict(state="observed_partial_grid" if partial else "observed_complete_grid",
+                scope=TIMELINE_SCOPE,grid_buckets=375,blocks=blocks,
+                live=False,execution_eligible=False,uptime_measured=False,
+                detection_latency_measured=False,independent_market_events=False)
+
+
 def _episodes_unavailable(reason):
     return dict(state="unavailable",scope=EPISODE_SCOPE,reason=reason,
                 episode_count=None,threshold_bucket_count=None,episodes=[],
@@ -153,6 +199,7 @@ def _report(scope, rows, calendar, *, warning, critical):
         events=[], event_count=0, diagnostic_events=[], diagnostic_event_count=0,
         threshold_episodes=_episodes_unavailable("calendar_scope_unavailable"),
         window_agreement=_window_agreement_unavailable(),
+        intraday_timeline=_timeline_unavailable(),
         measurement_limits="No independently labelled events, tick arrival or depth/halt evidence; detection latency and false-positive rate are not measured.")
     if not reviewed:
         return dict(out,state="calendar_unreviewed")
@@ -169,13 +216,16 @@ def _report(scope, rows, calendar, *, warning, critical):
     primary = _counts(); windows = {"1":_counts(),"5":_counts()}
     events=[]; diagnostics=[]; invalid=False; episode_samples=[]
     agreement={a:dict.fromkeys(WINDOW_CLASSES,0) for a in WINDOW_CLASSES}
+    blocks=[_timeline_block((base+m)*60000-19800000) for m in range(555,930,15)]
     for minute in range(base+555,base+930):
         stamp=minute*60000-19800000
+        block=blocks[(minute-base-555)//15]
         if minute not in by_minute:
             primary["unavailable"]+=1
             for counts in windows.values():counts["unavailable"]+=1
             episode_samples.append((stamp,"missing_bucket",None))
             agreement["unavailable"]["unavailable"]+=1
+            _timeline_record(block,"unavailable",{},None,stored=False)
             continue
         available = [by_minute[k] for k in range(minute-4,minute+1) if k in by_minute]
         r = evaluate(available,warning=w,critical=c)
@@ -191,6 +241,7 @@ def _report(scope, rows, calendar, *, warning, critical):
             event={key:r[key] for key in ("state","direction","return_pct","minutes","last_ms")}
             events.append(event)
         episode_samples.append((stamp,r["state"],event))
+        _timeline_record(block,r["state"],seen,event,stored=True)
     threshold_episodes=(_episodes_unavailable("invalid_observations") if invalid else
                         _episodes_unavailable("no_history") if not rows else
                         _threshold_episodes(episode_samples,len(events),partial=bool(out["missing_minutes"])))
@@ -201,7 +252,9 @@ def _report(scope, rows, calendar, *, warning, critical):
                 diagnostic_events=diagnostics[-50:], diagnostic_event_count=len(diagnostics),
                 threshold_episodes=threshold_episodes,
                 window_agreement=_window_agreement_unavailable() if invalid or not rows else
-                _window_agreement(agreement,windows,primary,partial=bool(out["missing_minutes"])))
+                _window_agreement(agreement,windows,primary,partial=bool(out["missing_minutes"])),
+                intraday_timeline=_timeline_unavailable() if invalid or not rows else
+                _timeline(blocks,primary,windows,out["missing_minutes"],partial=bool(out["missing_minutes"])))
 
 
 def read_historical_stress(pool, body, *, today=None, warning=DEFAULT_WARNING, critical=DEFAULT_CRITICAL):

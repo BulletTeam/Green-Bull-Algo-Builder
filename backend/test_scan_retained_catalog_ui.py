@@ -13,6 +13,7 @@ class RetainedCatalogBrowseTests(TestCase):
         numeric=src[src.index("function scanNumericKey("):src.index("function visibleScanRows(")]
         content=src[src.index("function scanOperandText("):src.index("function renderScanResults(")]
         receipt=src[src.index("function scanDateKey("):src.index("function scanResetPreviousPages(")]
+        set_page=src[src.index("function scanSetPage("):src.index("function previousScanPage(")]
         fixture=r"""
 const assert=require('node:assert/strict'),fields=new Map(),tables=[];
 function node(tag,text=''){return {tag,textContent:text,children:[],attrs:{},value:'',disabled:false,hidden:false,
@@ -21,6 +22,8 @@ const $=id=>{if(!fields.has(id))fields.set(id,node(id));return fields.get(id)};
 const scanButton=(label,onclick)=>({...node('button',label),onclick});
 const scanLabel=(label,control)=>{const n=node('label',label);n.append(control);return n};
 const labTable=(host,cols,rows)=>{const t={cols,rows};tables.push(t);host.append(t)};
+function renderScanResults(){scanDatasetRefresh();}
+function scanPreviousControls(){}
 let epoch=1;const SCAN_MATH=[],hash=n=>String(n).repeat(64),uid=n=>'00000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const cutoff='2026-12-21';
 const criteria={exchange:'NSE',as_of:null,timeframe:'daily',symbols:[],filters:{group:'all',children:[]}};
@@ -60,8 +63,42 @@ const retainedAction=out.children.at(-2).children[0];assert.equal(retainedAction
 assert.equal(scanPage,p2);assert.match($('labDetailTitle').textContent,/FIX001/);
 assert.match($('labDetailBody').children[2].textContent,/Exact retained catalog page.*active Scanner page is unchanged/);
 assert.equal(tables.at(-1).rows[0][2],'1');assert.equal(retainedAction.onclick(),false);
+
+// Workbench selection is explicit and still page-scoped; never calls an API.
+scanPreviousPages=[cached(p1,null)];assert.equal(renderScanCatalog(p2,epoch),true);
+const handoff=scanCatalogOpen,localOutput=$('labDetailBody').children.at(-1);
+assert.equal(renderScanCatalogLocal(handoff,localOutput,'FIX051','all','symbol',0),true);
+const activeRow=handoff.displayed[0];
+for(let i=52;i<64;i++)scanDatasetSelected.add(uid(i));
+assert.equal(scanCatalogPrepareWorkbench(handoff,activeRow),false);
+assert.equal(scanDatasetSelected.size,12);assert.match(handoff.handoffStatus.textContent,/12 selected/);
+scanDatasetSelected.delete(uid(63));assert.equal(scanCatalogPrepareWorkbench(handoff,activeRow),true);
+assert.equal(scanPage,p2);assert.equal(scanDatasetCursor,uid(50));assert.equal(scanDatasetSelected.size,12);assert.equal(scanDatasetSelected.has(uid(51)),true);
+assert.match($('scanDatasetStatus').textContent,/No save yet/);assert.equal($('scanDatasetSave').disabled,false);
+assert.equal(scanCatalogPrepareWorkbench(handoff,activeRow),false);
+assert.equal(renderScanCatalog(p2,epoch),true);
+const preserve=scanCatalogOpen,preserveOutput=$('labDetailBody').children.at(-1);
+renderScanCatalogLocal(preserve,preserveOutput,'FIX001','all','symbol',0);
+assert.equal(scanCatalogPrepareWorkbench(preserve,preserve.displayed[0]),false);
+assert.equal(scanPage,p2);assert.equal(scanDatasetSelected.size,12);assert.match(preserve.handoffStatus.textContent,/Clear or save/);
+
+// Existing previous-page stack is truncated only after an exact handoff.
+scanTimelineReset();scanDatasetReset();const p3=page(uid(100),50,4);
+scanPage=p3;scanDatasetCursor=uid(100);scanPreviousPages=[cached(p1,null),cached(p2,uid(50))];
+assert.equal(renderScanCatalog(p3,epoch),true);const jump=scanCatalogOpen,jumpOutput=$('labDetailBody').children.at(-1);
+renderScanCatalogLocal(jump,jumpOutput,'FIX051','all','symbol',0);
+const earlier=jump.displayed[0];
+scanPreviousPages.push(cached({...p2,evidence_sha256:hash(9)},uid(50)));
+assert.equal(scanCatalogPrepareWorkbench(jump,earlier),false);assert.equal(scanPage,p3);
+scanPreviousPages.pop();scanDatasetBusy=true;assert.equal(scanCatalogPrepareWorkbench(jump,earlier),false);scanDatasetBusy=false;
+assert.equal(scanCatalogPrepareWorkbench(jump,earlier),true);
+assert.equal(scanPage,p2);assert.equal(scanDatasetCursor,uid(50));assert.equal(scanPageRequest,request);
+assert.deepEqual(scanPreviousPages.map(x=>x.page),[p1]);assert.deepEqual([...scanDatasetSelected],[uid(51)]);
+assert.equal($('scanDatasetSave').disabled,false);assert.match($('scanDatasetStatus').textContent,/recheck the exact page.*No save yet/);
+assert.equal(scanCatalogPrepareWorkbench(jump,earlier),false);
 assert.equal(renderScanCatalog(p2,epoch),true);epoch++;
-assert.equal(scanCatalogSelect(scanCatalogOpen,scanCatalogOpen.displayed[0]),false);scanTimelineReset();epoch=1;
+assert.equal(scanCatalogSelect(scanCatalogOpen,scanCatalogOpen.displayed[0]),false);
+assert.equal(scanCatalogPrepareWorkbench(scanCatalogOpen,scanCatalogOpen.displayed[0]),false);scanTimelineReset();epoch=1;
 
 // Historical mode only uses compatible cached pages of the same exact cutoff.
 const h1=page(null,50,3,true),h2=page(uid(50),50,4,true);
@@ -73,10 +110,12 @@ assert.equal(renderScanCatalog(h2,epoch),true);
 retained=scanCatalogRows(scanCatalogOpen);assert.equal(retained.entries.length,100);assert.equal(retained.excluded,2);
 const local=$('labDetailBody').children.at(-1),hWitness=scanCatalogOpen;
 assert.equal(renderScanCatalogLocal(hWitness,local,'FIX001','all','symbol',0),true);
-const historicalAction=local.children.at(-2).children[0];assert.equal(historicalAction.onclick(),true);
+const historicalAction=local.children.at(-2).children[0];assert.equal(hWitness.displayed.length,1);assert.equal(local.children.at(-2).children.length,1); // only Conditions; no historical Workbench handoff
+assert.equal(scanCatalogPrepareWorkbench(hWitness,hWitness.displayed[0]),false);
+assert.equal(historicalAction.onclick(),true);
 assert.equal(scanPage,h2);assert.match($('labDetailTitle').textContent,/retained cutoff 2026-12-21/);
 assert.equal(historicalAction.onclick(),false);
 """
-        result=subprocess.run(["node","-"],input=fixture+state+numeric+content+receipt+checks,text=True,capture_output=True,timeout=20)
+        result=subprocess.run(["node","-"],input=fixture+state+numeric+content+receipt+set_page+checks,text=True,capture_output=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn("Search retained catalog pages",src)

@@ -496,6 +496,37 @@ function scanCatalogSelect(w,entry){
  if(!fresh.entries.some(x=>x.page===entry.page&&x.row===entry.row&&x.cursor===entry.cursor))return false;
  scanTimelineReset();return renderScanConditionContent(entry.page,entry.row,'catalog');
 }
+// Explicitly hand one already returned ordinary row to the existing page-scoped
+// Workbench selection. Never save, fetch, export or reinterpret historical data.
+function scanCatalogPrepareWorkbench(w,entry){
+ if(!scanCatalogCurrent(w)||w.historical||!w.displayed?.includes(entry)||entry.page.cutoff_day||
+    !SCAN_RECEIPT_UUID.test(entry.row.instrument_id??'')||!scanDatasetReady()||scanDatasetBusy||scanBusy||scanHistoryBusy)return false;
+ const fresh=scanCatalogRows(w);
+ if(!fresh.entries.some(x=>x.page===entry.page&&x.row===entry.row&&x.cursor===entry.cursor))return false;
+ const id=entry.row.instrument_id,current=entry.page===scanPage&&entry.cursor===scanDatasetCursor;
+ if(current){
+  if(!scanDatasetSelected.has(id)&&scanDatasetSelected.size>=12){
+   if(w.handoffStatus)w.handoffStatus.textContent='Current source page already has 12 selected rows. Clear one before selecting another.';
+   return false;
+  }
+  scanTimelineReset();scanDatasetSelected.add(id);renderScanResults();
+ }else{
+  // A jump is equivalent to using Previous repeatedly. Preserve any unsaved
+  // active-page selection until the user explicitly clears or saves it.
+  if(scanDatasetSelected.size){
+   if(w.handoffStatus)w.handoffStatus.textContent='Current source page has selected rows. Clear or save them before moving to an earlier retained page.';
+   return false;
+  }
+  const matches=scanPreviousPages.map((cached,i)=>({cached,i})).filter(({cached})=>
+   cached.page===entry.page&&cached.cursor===entry.cursor&&cached.request===w.request&&cached.epoch===w.ownerEpoch);
+  if(matches.length!==1)return false;
+  const {cached,i}=matches[0];
+  scanTimelineReset();scanPreviousPages.splice(i);scanRevision++;scanDatasetReset();scanSetPage(cached,true);
+  scanDatasetSelected.add(id);renderScanResults();
+ }
+ $('scanDatasetStatus').textContent=scanDatasetSelected.size+' selected exact row'+(scanDatasetSelected.size===1?'':'s')+' · '+entry.row.symbol+' selected on its retained source page. Click Save selected rows to Workbench to recheck the exact page before saving. No save yet.';
+ return true;
+}
 function scanCatalogFiltered(entries,query,state,sort){
  const q=query.trim().toUpperCase(),allowed=['all','match','no_match','unknown'];
  if(!allowed.includes(state)||!['symbol','close','change_pct','volume'].includes(sort))return [];
@@ -520,7 +551,10 @@ function renderScanCatalogLocal(w,host,query,state,sort,offset){
   labTable(host,['Symbol','State','Close','Change (%)','Volume','Observed day','Source acquired','Observation SHA-256','Source page SHA-256'],
     w.displayed.map(({page:p,row:x})=>[x.symbol,x.state.replaceAll('_',' '),x.close,x.change_pct,x.volume,x.day,x.fetched_at,x.observation_sha256,p.evidence_sha256]));
   const actions=node('div','');actions.className='scan-controls';actions.setAttribute('aria-label','Inspect exact retained catalog row conditions');
-  for(const entry of w.displayed)actions.append(scanButton(entry.row.symbol+' · Conditions',()=>scanCatalogSelect(w,entry)));
+  for(const entry of w.displayed){
+   actions.append(scanButton(entry.row.symbol+' · Conditions',()=>scanCatalogSelect(w,entry)));
+   if(!w.historical)actions.append(scanButton(entry.row.symbol+' · Select on source page for Workbench',()=>scanCatalogPrepareWorkbench(w,entry)));
+  }
   host.append(actions);
  }
  const nav=node('div','');nav.className='scan-controls';
@@ -539,6 +573,7 @@ function renderScanCatalog(page,ownerEpoch){
  scanCatalogOpen=w;
  $('labDetailTitle').textContent='Search retained catalog pages'+(w.cutoff?' · cutoff '+w.cutoff:'');
  const d=$('labDetailBody'),controls=node('div',''),output=node('div','');controls.className='scan-controls';
+ const handoffStatus=node('p','');handoffStatus.setAttribute('role','status');w.handoffStatus=handoffStatus;
  const query=node('input','');query.value=$('scanSearch').value||'';query.maxLength=40;
  const state=node('select',''),sort=node('select','');
  for(const [value,label] of [['all','All states'],['match','Match'],['no_match','No match'],['unknown','Unknown']]){const opt=node('option',label);opt.value=value;state.append(opt);}
@@ -547,7 +582,9 @@ function renderScanCatalog(page,ownerEpoch){
  const refresh=()=>renderScanCatalogLocal(w,output,query.value,state.value,sort.value,0);
  query.oninput=state.onchange=sort.onchange=refresh;
  controls.append(scanLabel('Retained symbol search',query),scanLabel('Retained result state',state),scanLabel('Retained result sort',sort));
- d.replaceChildren(node('p','Only exact already returned pages for this active request and cutoff. No new market query, no switch of active page, no bulk export or trade action.'),controls,output);
+ d.replaceChildren(node('p','Only exact already returned pages for this active request and cutoff. Conditions do not switch the active page. No new market query, bulk export or trade action.'),
+  node('p',historical?'Historical source rows are not eligible for this existing Workbench selection flow; no current-page substitute.':'Explicit Workbench selection returns to the same retained source page, preserving existing current-page selections, or requires clearing/saving them before switching earlier pages. Selection only; existing Save control performs the separate exact page recheck.'),
+  controls,handoffStatus,output);
  refresh();if(!$('labDetail').open)$('labDetail').showModal();return true;
 }
 function renderScanResults(){
