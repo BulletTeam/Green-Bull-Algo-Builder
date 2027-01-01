@@ -201,7 +201,7 @@ def upgrade():
 
     # Default owner-only relation ACLs must remain NULL for exact pg_dump/
     # restore parity. Abort if site-specific default privileges broaden them.
-    op.execute("""DO $
+    op.execute("""DO $quota_acl$
         DECLARE name text; role_name text; relation_oid oid;
         BEGIN
             FOREACH name IN ARRAY ARRAY['backtest_paged_quota','backtest_paged_owner_usage','backtest_paged_attempt_usage'] LOOP
@@ -213,7 +213,7 @@ def upgrade():
                 END LOOP;
             END LOOP;
         END;
-        $""")
+        $quota_acl$""")
     for signature in ("backtest_paged_json_charge(jsonb)", "backtest_paged_reserve()",
                       "backtest_paged_charge()", "backtest_paged_settle()"):
         op.execute(f"REVOKE ALL ON FUNCTION gb_private.{signature} FROM PUBLIC,gb_identity_runtime,gb_account_admin,gb_core_runtime")

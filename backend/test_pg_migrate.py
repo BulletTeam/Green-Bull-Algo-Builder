@@ -194,6 +194,8 @@ class Tests(unittest.TestCase):
         self.assertIn('INSERT INTO gb_private.backtest_paged_quota VALUES(true,0,0,0,0,0,0,0,0)',sql)
         self.assertIn('SET LOCAL row_security=off',sql)
         self.assertIn('c.relacl IS NULL',sql)
+        self.assertIn('DO $quota_acl$',sql)
+        self.assertIn('$quota_acl$;',sql)
         self.assertIn('CREATE TRIGGER bpr_quota_reserve AFTER INSERT',sql)
         self.assertIn('CREATE TRIGGER bpr_quota_charge_page AFTER INSERT',sql)
         self.assertIn('CREATE TRIGGER bpr_quota_settle AFTER INSERT',sql)
