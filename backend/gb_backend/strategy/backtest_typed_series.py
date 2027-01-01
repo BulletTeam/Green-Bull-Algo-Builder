@@ -130,6 +130,12 @@ class TypedOptionSeriesSink:
         self._evidence = None
         self._state = "invalid"
 
+    def abort_collection(self):
+        """Discard private staging if the reader rejects its enclosing partition."""
+        if self._state not in ("collecting","sealed","invalid"):
+            raise ValueError("typed option collection cannot be aborted")
+        if self._state!="invalid":self._discard()
+
     def _flush(self):
         count = len(self._columns[0])
         if not count:
@@ -171,7 +177,8 @@ class TypedOptionSeriesSink:
         for column, value in zip(self._columns, values):
             column.append(value)
 
-    def append_partition(self, first, last, rows, *, series_ids, excluded=None):
+    def append_partition(self, first, last, rows, *, series_ids, excluded=None,
+                         deferred_exclusions=False):
         if self._state != "collecting":
             raise ValueError("typed option sink not collecting")
 
@@ -187,8 +194,11 @@ class TypedOptionSeriesSink:
             self._current = None
 
         try:
+            if type(deferred_exclusions) is not bool:
+                raise ValueError("invalid deferred exclusions")
             self._source.append_partition(first, last, transfer(),
-                                          series_ids=series_ids, excluded=excluded)
+                                          series_ids=series_ids, excluded=excluded,
+                                          **({"deferred_exclusions":True} if deferred_exclusions else {}))
         except BaseException:
             self._discard()
             raise

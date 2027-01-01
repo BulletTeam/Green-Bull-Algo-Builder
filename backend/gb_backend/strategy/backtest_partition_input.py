@@ -61,8 +61,86 @@ def _expected_minutes(days):
         yield from range(opening, opening + 375)
 
 
+
+def _consume_typed_partition(contracts, rows, *, scope, days, first, last,
+                             contracts_by_id, key_ids, sink, excluded):
+    """Private streaming trial; retain diagnostics, not raw observation dictionaries.
+
+    Archive reader still owns raw SQL cap/invalid validation. This consumer
+    drains after a sink failure to preserve missing-day and later raw evidence
+    precedence. Global metadata is staged until the caller checks aggregate
+    row/contract caps, so no partial model or digest is returned.
+    """
+    part_ids=set()
+    staged_contracts=dict(contracts_by_id)
+    staged_keys=dict(key_ids)
+    contract_error=None
+    try:
+        for contract in contracts:
+            verify_identity(contract)
+            identity=contract["series_id"]
+            key=(contract["expiry"],contract["option_type"],Decimal(contract["strike"]))
+            if (contract["underlying"]!=scope["instrument"] or contract["archive"]!="upstox_option"
+                    or identity in part_ids or (identity in staged_contracts and
+                        canonical(staged_contracts[identity])!=canonical(contract))
+                    or (key in staged_keys and staged_keys[key]!=identity)):
+                raise ValueError("ambiguous retained option identity for Builder strike key")
+            part_ids.add(identity)
+            staged_contracts[identity]=contract
+            staged_keys[key]=identity
+    except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+        contract_error=exc.with_traceback(None)
+    count=0
+    present=set()
+    retained=set()
+    previous=None
+    row_error=None
+    sink_error=None
+
+    def checked_rows():
+        nonlocal previous,row_error,count
+        for row in rows:
+            count+=1
+            if contract_error is not None or row_error is not None:
+                continue
+            try:
+                ts,day,identity=row["ts"],row["trade_day"],row["series_id"]
+                if (type(ts) is not int or type(day) is not date or identity not in part_ids
+                        or day not in days or type(row["revision_epoch"]) is not int
+                        or row["revision_epoch"]!=0):
+                    raise ValueError("unsupported exact archived option observation")
+                at=datetime.fromtimestamp(ts,IST)
+                pair=(identity,ts)
+                if (at.date()!=day or at.second or at.microsecond
+                        or not 555<=at.hour*60+at.minute<930
+                        or (previous is not None and previous>=pair)):
+                    raise ValueError("unsupported exact archived option observation")
+                previous=pair
+                present.add(day)
+                retained.add(identity)
+            except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+                row_error=exc.with_traceback(None)
+                continue
+            yield row
+
+    iterator=checked_rows()
+    if sink is not None and contract_error is None:
+        try:
+            sink.append_partition(first,last,iterator,series_ids=part_ids,
+                                  excluded=excluded,deferred_exclusions=True)
+        except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+            sink_error=exc.with_traceback(None)
+    # A typed/canonical failure may have happened before a later missing day
+    # or raw read overflow. Continue the exact same iterator, not another SQL
+    # read; the SQL wrapper separately remembers and re-raises its own error.
+    for _ in iterator:pass
+    return dict(count=count,present=present,retained=retained,
+                contracts=staged_contracts,keys=staged_keys,
+                contract_error=contract_error,row_error=row_error,sink_error=sink_error)
+
+
 def read_partitioned_saved_history(pool, body, *, today=None,
-                                   partition_days=history.MAX_DAYS, typed_source=False):
+                                   partition_days=history.MAX_DAYS, typed_source=False, experimental_stream_typed=False):
     """Assemble exact reviewed archive observations under ONE repeatable snapshot.
 
     Use the existing calendar/spot/option reader and canonical receipt. Every
@@ -83,6 +161,8 @@ def read_partitioned_saved_history(pool, body, *, today=None,
 
     if type(typed_source) is not bool:
         raise ValueError("invalid internal typed source scope")
+    if type(experimental_stream_typed) is not bool or (experimental_stream_typed and not typed_source):
+        raise ValueError("direct stream experiment requires typed central source")
     today = today or datetime.now(IST).date()
     windows = plan_history_windows(body, today, partition_days=partition_days)
     if pool is None or pool.service != "reader":
@@ -195,6 +275,8 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 max_series_rows=history.MAX_OPTION_ROWS)
 
         def invalid_options(reason):
+            if experimental_stream_typed and sink is not None:
+                sink.abort_collection()
             gaps.extend(dict(date=day.isoformat(), reason="unsupported_archived_option_evidence")
                         for day in sorted(reviewed))
             return unavailable(reason)
@@ -212,6 +294,38 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 # Apply local timestamp/day predicates to both SQL queries.
                 # Independently retain the validated global expiry horizon so
                 # the monolithic reader's exact contract selection is intact.
+                if experimental_stream_typed:
+                    def consume(contracts, rows):
+                        return _consume_typed_partition(contracts,rows,scope=scope,days=days,
+                            first=a,last=b,contracts_by_id=contracts_by_id,key_ids=key_ids,
+                            sink=sink,excluded=part_excluded)
+                    contracts, summary = history._option_rows(
+                        connection,scope,a,b,reviewed_days=days,excluded=part_excluded,
+                        expiry_scope=(first,last),typed_consumer=consume)
+                    _validate_excluded(part_excluded,{d.isoformat() for d in days})
+                    raw_option_rows+=summary["count"]+sum(part_excluded.values())
+                    if raw_option_rows>history.MAX_OPTION_ROWS:
+                        return invalid_options("partition_aggregate_option_budget_exceeded")
+                    if len(contracts)>history.MAX_CONTRACTS:
+                        return invalid_options("partition_contract_budget_exceeded")
+                    if summary["contract_error"] is not None:
+                        raise summary["contract_error"]
+                    if len(summary["contracts"])>history.MAX_CONTRACTS:
+                        return invalid_options("partition_aggregate_contract_budget_exceeded")
+                    if summary["row_error"] is not None:
+                        raise summary["row_error"]
+                    contracts_by_id=summary["contracts"]
+                    key_ids=summary["keys"]
+                    retained_ids.update(summary["retained"])
+                    missing_options.update(days-summary["present"])
+                    if missing_options:
+                        if sink is not None:sink.abort_collection()
+                        sink=None
+                    elif summary["sink_error"] is not None:
+                        raise summary["sink_error"]
+                    excluded.update(part_excluded)
+                    del summary
+                    continue
                 contracts, part = history._option_rows(
                     connection, scope, a, b,
                     reviewed_days=days, excluded=part_excluded,
@@ -277,6 +391,10 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 excluded.update(part_excluded)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
                 return invalid_options("history_unavailable")
+            except BaseException:
+                if experimental_stream_typed and sink is not None:
+                    sink.abort_collection()
+                raise
 
         if missing_options:
             gaps.extend(dict(date=day.isoformat(), reason="missing_exact_archived_options")
