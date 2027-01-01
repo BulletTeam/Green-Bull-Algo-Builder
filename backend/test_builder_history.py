@@ -217,6 +217,28 @@ class BuilderHistoryTests(unittest.TestCase):
         self.assertEqual(D.exp_lot[key[0]],65)
         self.assertEqual(gb.BASE_TF,before)
         self.assertEqual(D.base,1)
+        from gb_backend.strategy.backtest_model_archive import CompressedOptionPrices
+        compact=h.builder_input(raw,gb,compressed_prices=True)
+        self.assertIs(type(D.opt),dict)
+        self.assertIsInstance(compact.opt,CompressedOptionPrices)
+        self.assertEqual(list(D.opt),list(compact.opt))
+        self.assertEqual(D.exp_range,compact.exp_range)
+        self.assertEqual(D.exp_lot,compact.exp_lot)
+        self.assertEqual(D.opt_contract_lot,compact.opt_contract_lot)
+        self.assertEqual(D.expiries,compact.expiries)
+        self.assertEqual(gb.replay_dataset_digest(D),gb.replay_dataset_digest(compact))
+        for archive in (D,compact):
+            self.assertTrue(gb.np.isnan(archive.opt_liq[key][0][0]))
+            self.assertTrue(gb.np.isnan(archive.opt_liq[key][1][0]))
+        self.assertEqual(D.opt_liq[key][0].tobytes(),compact.opt_liq[key][0].tobytes())
+        self.assertEqual(D.opt_liq[key][1].tobytes(),compact.opt_liq[key][1].tobytes())
+        self.assertEqual(gb.BASE_TF,before)
+        with self.assertRaisesRegex(ValueError,"strictly increasing"):
+            h.builder_input(dict(raw,options=raw["options"][::-1]),gb,compressed_prices=True)
+        # Ordinary mapping is still eager and doesn't introduce a new policy.
+        self.assertIs(type(h.builder_input(dict(raw,options=raw["options"][::-1]),gb).opt),dict)
+        with self.assertRaisesRegex(ValueError,"precision collision"):
+            h.builder_input(dict(raw,contracts=[contract,dict(contract,strike="24000")]),gb,compressed_prices=True)
         self.assertEqual(h.engine_count(0),0)
         self.assertTrue(gb.np.isnan(h.engine_count(0,True)))
         with self.assertRaises(ValueError):
@@ -262,6 +284,77 @@ class SavedBacktestTests(unittest.TestCase):
         self.assertEqual(gb.BASE_TF,previous)
         self.assertEqual(gb.SRC_CACHE.keys(),old_src.keys())
         self.assertEqual(gb.ADV_CACHE.keys(),old_adv.keys())
+
+    def test_central_saved_model_opt_in_parity_and_owned_data_lifetime(self):
+        from weakref import ref
+        from gb_backend.strategy.backtest_model_archive import CompressedOptionPrices
+        scope={k:BASE[k] for k in ("instrument","first","last")}
+        receipt=dict(self.receipt,reviewed_open_dates=[FIRST])
+        class WeakDict(dict):
+            pass
+        def evaluate(compressed=False, private=None):
+            references=[]
+            def read(*args,**kwargs):
+                data=WeakDict(scope=scope,spot=[WeakDict(r) for r in self.raw["spot"]],
+                              contracts=[WeakDict(self.contract)],
+                              options=[WeakDict(r,trade_day=FIRST) for r in self.raw["options"]])
+                references.extend(ref(x) for x in (data,*data["spot"],*data["contracts"],*data["options"]))
+                return data,receipt
+            original=gb.backtest
+            calls=[]
+            def inspect_model(D,settings):
+                calls.append(True)
+                self.assertEqual(isinstance(D.opt,CompressedOptionPrices),compressed)
+                self.assertEqual(any(r() is not None for r in references),private is not None)
+                return original(D,settings)
+            kwargs={"private_archive":private} if private is not None else {}
+            if compressed:
+                kwargs["compressed_prices"]=True
+            with self.patch.object(h,"_automatic_history",side_effect=read), \
+                 self.patch.object(gb,"backtest",side_effect=inspect_model):
+                result=h.run_saved_backtest(self.pool,self.saved,scope,today=TODAY,
+                                            capture_report=True,**kwargs)
+            self.assertEqual(calls,[True])
+            self.assertTrue(all(r() is None for r in references))
+            return result
+        a=evaluate()
+        b=evaluate(compressed=True)
+        c=evaluate(private=lambda *args:None)
+        self.assertTrue(a["backtest_performed"])
+        self.assertGreater(len(a["result"]["trades"]),0)
+        self.assertEqual(a,b)
+        self.assertEqual(a,c)
+        self.assertTrue(a["_completed_charts"])
+        self.assertTrue(all(x.get("spot") and x.get("prem") for x in a["_completed_charts"].values()))
+        self.assertEqual(a["result"]["report"]["archive"]["dataset_sha256"],
+                         b["result"]["report"]["archive"]["dataset_sha256"])
+
+    def test_compressed_model_opt_in_scope_and_existing_denials(self):
+        scope={k:BASE[k] for k in ("instrument","first","last")}
+        with self.patch.object(h,"_automatic_history") as central, \
+             self.patch.object(h,"read_dataset") as manual:
+            for chosen,kw in ((BASE,{"compressed_prices":True}),
+                    (scope,{"compressed_prices":True,"private_archive":lambda *a:None}),
+                    (scope,{"compressed_prices":1})):
+                with self.assertRaisesRegex(ValueError,"central saved Backtest only"):
+                    h.run_saved_backtest(self.pool,self.saved,chosen,today=TODAY,**kw)
+            central.assert_not_called();manual.assert_not_called()
+        from copy import deepcopy
+        invalid=deepcopy(self.raw)
+        invalid["options"]=[dict(r,trade_day=FIRST) for r in invalid["options"]]
+        receipt=dict(self.receipt,reviewed_open_dates=[FIRST])
+        with self.patch.object(h,"_automatic_history",return_value=(invalid,receipt)):
+            invalid["contracts"][0]["lot_size"]=None
+            for compressed in (False,True):
+                with self.assertRaisesRegex(ValueError,"contract lots"):
+                    h.run_saved_backtest(self.pool,self.saved,scope,today=TODAY,compressed_prices=compressed)
+            invalid["contracts"][0]["lot_size"]=65
+            invalid["options"]=[dict(r,trade_day=LAST) for r in invalid["options"]]
+            a=h.run_saved_backtest(self.pool,self.saved,scope,today=TODAY)
+            b=h.run_saved_backtest(self.pool,self.saved,scope,today=TODAY,compressed_prices=True)
+            self.assertEqual(a,b)
+            self.assertFalse(a["backtest_performed"])
+            self.assertEqual(a["dataset"]["gaps"],[dict(date=FIRST,reason="missing_strategy_expiry_archive")])
 
     def test_saved_payoff_uses_exact_historical_bar_and_no_execution(self):
         before=gb.BASE_TF

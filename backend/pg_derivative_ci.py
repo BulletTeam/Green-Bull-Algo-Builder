@@ -522,15 +522,26 @@ def exercise_automatic_saved_backtest(pools,root,archive):
     with TestClient(app,base_url=origin,headers={"Origin":origin}) as alice:
         login=alice.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"})
         assert login.status_code==200,login.text
+        fixture_settings={"general":{"from":first,"to":first,"tf":1,"win_from":"09:15","win_to":"09:20","sqoff":"09:25"},
+                          "ind":{},"cases":[{"trigger":"time","entry_time":"09:16","action":"BUY","opt":"CE",
+                          "entry":[],"exit":[],"strike":{"mode":"offset","off":0},
+                          "sl":{"mode":"none"},"tp":{"mode":"none"},"time_stop":1}]}
         saved=alice.post("/api/workspace/strategies/save",json={
-            "name":"Automatic archive fixture","instrument":"N50",
-            "settings":{"general":{"from":first,"to":first,"tf":1,"win_from":"09:15","win_to":"09:20","sqoff":"09:25"},
-                        "ind":{},"cases":[{"trigger":"time","entry_time":"09:16","action":"BUY","opt":"CE",
-                        "entry":[],"exit":[],"strike":{"mode":"offset","off":0},
-                        "sl":{"mode":"none"},"tp":{"mode":"none"},"time_stop":1}]}})
+            "name":"Automatic archive fixture","instrument":"N50","settings":fixture_settings})
         assert saved.status_code==200,saved.text
         item=saved.json()
         identity={k:item[k] for k in ("strategy_id","snapshot_hash")}
+        # Explicit internal compact-model opt-in against the same actual
+        # reviewed PostgreSQL archive; the public route below stays eager.
+        model_saved=dict(identity,instrument="N50",settings=fixture_settings)
+        eager=bh.run_saved_backtest(pools["reader"],model_saved,partition_scope,today=clock,capture_report=True)
+        compact=bh.run_saved_backtest(pools["reader"],model_saved,partition_scope,today=clock,
+                                      capture_report=True,compressed_prices=True)
+        assert eager==compact and eager["backtest_performed"] and eager["result"]["trades"]
+        assert eager["_completed_charts"] and all(c.get("spot") and c.get("prem")
+                                                 for c in eager["_completed_charts"].values())
+        print("CENTRAL COMPRESSED MODEL OPT-IN PG PASS: eager and compact actual engine, exact report and chart parity",flush=True)
+        del eager,compact
         preflight=alice.post("/api/workspace/backtest/coverage",json=identity)
         assert preflight.status_code==200,preflight.text
         coverage=preflight.json()
