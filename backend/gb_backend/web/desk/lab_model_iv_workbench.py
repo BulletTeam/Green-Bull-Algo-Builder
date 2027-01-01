@@ -104,12 +104,12 @@ async function dockIvSeriesProject(spec,reply,read,current){
  return {...p,evidence_sha256:await dockSheetReturnDigest(p)};
 }
 function dockIvSeriesRender(host,p){
- const s=p.scope;
- host.append(node('h4','Pinned Sheet model IV (%) — exact selected completed minutes'),
+ const s=p.scope,linked=p.version==='linked_sheet_model_iv_series_v1';
+ host.append(node('h4',(linked?'Linked':'Pinned')+' Sheet model IV (%) — exact selected completed minutes'),
   node('p',s.underlying+' '+s.option_type+' '+s.strike+' · expiry '+s.expiry+' · contract series '+s.contract_series_id),
   node('p','Assumed rate '+s.risk_free_rate_pct+'% · nominal cutoff '+s.nominal_expiry_cutoff_ist+' · 365-day basis · assumed zero dividend yield'),
   node('p','Source archive report SHA-256 '+s.source_report_sha256+' · scope SHA-256 '+s.archive_scope_sha256),
-  node('p','Sheet input SHA-256 '+p.input_sha256+' · selected series SHA-256 '+p.evidence_sha256),node('p',p.method),
+  node('p',(linked?'Graph':'Sheet')+' input SHA-256 '+p.input_sha256+' · selected series SHA-256 '+p.evidence_sha256),node('p',p.method),
   node('p','Plot coordinates are approximate; the table preserves exact Decimal values.'));
  if(p.known_count)dockNumericChart(host,p.rows.map(r=>({...r,minute:r.close_ms/60000,close_time:r.closed_at})),[['Model IV (%)',x=>x.value]],
   'Model IV percent · exact retained minutes with gaps');
