@@ -68,3 +68,23 @@ class LongBenchmarkGuardTests(TestCase):
         conn=Mock()
         benchmark.verify_local_cluster(conn,None)
         conn.execute.assert_not_called()
+
+    def test_explicit_smaller_profile_crosses_both_legacy_caps(self):
+        from datetime import date,timedelta
+        profile=benchmark.benchmark_profile("bounded-35d")
+        first=date(2024,10,1)
+        opens=[first+timedelta(days=i) for i in range(profile["days"])
+               if (first+timedelta(days=i)).weekday()<5]
+        expiry=lambda day:day+timedelta(days=(3-day.weekday())%7)
+        expiries={ex for d in opens for ex in (expiry(d),expiry(d)+timedelta(days=7))}
+        self.assertEqual(len(opens),profile["open_days"])
+        self.assertEqual(len(opens)*375,profile["spot_rows"])
+        self.assertEqual(len(opens)*28*375,profile["option_rows"])
+        self.assertEqual(len(expiries)*14,profile["contracts"])
+        self.assertGreater(profile["days"],31)
+        self.assertGreater(profile["option_rows"],250000)
+        self.assertGreaterEqual(profile["capacity"][2],profile["option_rows"])
+        self.assertEqual(benchmark.benchmark_profile()["days"],731)
+        self.assertEqual(benchmark.benchmark_profile("wide-731d"),benchmark.benchmark_profile())
+        for invalid in ("", "31d", "production", "732d"):
+            with self.assertRaises(SystemExit):benchmark.benchmark_profile(invalid)
