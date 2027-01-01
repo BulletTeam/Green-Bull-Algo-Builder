@@ -602,10 +602,71 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         assert result["dataset"]["reviewed_open_dates"]==[first]
         assert result["execution_eligible"] is False and result["live_orders_enabled"] is False
         assert not alice.post("/api/workspace/backtest/saved",json={**params,"spot_source":SOURCE}).is_success
+        # Actual internal saved route -> durable paged PostgreSQL store ->
+        # existing HTTPS read/list/chart. No public paged selector or new
+        # archive fixture: use the reviewed one-day rows above.
+        from unittest.mock import patch
+        from uuid import uuid4
+        from desk_identity_api import COOKIE
+        from desk_auth import Denied
+        from gb_backend.strategy import pg_backtest_paged as paged_store
+        token=alice.cookies.get(COOKIE)
+        assert isinstance(token,str) and token
+        rid=str(uuid4())
+        limits=dict(max_archive_bytes=128*1024*1024,max_charts=2500,
+                    max_legs_per_trade=8,max_trades=2500)
+        request=dict(params,run_id=rid)
+        with patch.object(model_engine,"backtest",wraps=model_engine.backtest) as evaluate, \
+             patch.object(model_engine,"completed_backtest_charts",wraps=model_engine.completed_backtest_charts) as render, \
+             patch.object(paged_store,"retain_paged",wraps=paged_store.retain_paged) as retain:
+            try:
+                auth.backtest_saved_strategy(token,dict(request,coverage_token="0"*64),paged_limits=limits)
+            except Denied as e:
+                assert str(e)=="archive_coverage_changed",str(e)
+            else:
+                raise AssertionError("stale token reached paged retention")
+            assert (evaluate.call_count,retain.call_count,render.call_count)==(1,0,0)
+            paged=auth.backtest_saved_strategy(token,request,paged_limits=limits)
+            assert paged["run_id"]==rid and paged["backtest_performed"]
+            assert not paged["execution_eligible"] and not paged["live_orders_enabled"]
+            assert paged["dataset"]==result["dataset"] and paged["result"]==result["result"]
+            assert paged["input_snapshot"]==result["input_snapshot"]
+            assert paged["input_snapshot_canonical_json"]==result["input_snapshot_canonical_json"]
+            assert (evaluate.call_count,retain.call_count,render.call_count)==(2,1,len(paged["result"]["trades"]))
+            page=alice.post("/api/workspace/backtest/report",json=dict(run_id=rid))
+            assert page.status_code==200 and page.json()==paged,page.text
+            history=alice.post("/api/workspace/backtest/reports",json=identity)
+            assert history.status_code==200,history.text
+            item_page=next(x for x in history.json()["items"] if x["run_id"]==rid)
+            assert item_page["stats"]==paged["result"]["stats"]["all"]
+            assert item_page["meta"]==paged["result"]["meta"]
+            chart_path="/api/workspace/backtest/report/chart"
+            for index,trade in enumerate(paged["result"]["trades"]):
+                for leg in range(len(trade["legs"]) if trade.get("basket") else 1):
+                    body=dict(trade_index=index,leg_index=leg)
+                    chart=alice.post(chart_path,json=dict(body,run_id=rid))
+                    legacy_chart=alice.post(chart_path,json=dict(body,run_id=result["run_id"]))
+                    assert chart.status_code==200 and chart.json()==legacy_chart.json(),chart.text
+            with auth.workspace(token) as (c,owner):
+                evidence=c.execute(text("""SELECT storage_format,octet_length(charts),attempt_id
+                  FROM gb_private.completed_backtest_reports WHERE owner_id=:u AND run_id=:r"""),
+                  {"u":owner,"r":rid}).one()
+                assert evidence[0]=="paged_v1" and evidence[1]==0 and evidence[2] is not None,evidence
+            with TestClient(app,base_url=origin,headers={"Origin":origin}) as other:
+                assert other.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+                assert other.post("/api/workspace/backtest/report",json=dict(run_id=rid)).status_code==404
+                assert other.post(chart_path,json=dict(run_id=rid,trade_index=0,leg_index=0)).status_code==404
+            assert auth.backtest_saved_strategy(token,request,paged_limits=limits)==paged
+            assert (evaluate.call_count,retain.call_count,render.call_count)==(2,1,len(paged["result"]["trades"]))
+        # Reuse the existing archive action below, then verify the immutable
+        # paged request replay/read even though it cannot be re-evaluated.
+        print("PAGED SAVED BACKTEST ROUTE PG PASS: real archive, shared evaluator, immutable paged report/chart/history and stale-token rejection",flush=True)
         archived=alice.post("/api/workspace/strategies/archive",json={
             "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
         assert archived.is_success,archived.text
         assert alice.post("/api/workspace/backtest/saved",json=params).status_code==404
+        assert auth.backtest_saved_strategy(token,request,paged_limits=limits)==paged
+        assert alice.post("/api/workspace/backtest/report",json=dict(run_id=rid)).json()==paged
         premium=alice.post("/api/workspace/strategies/save",json={
             "name":"Exact premium setup fixture","instrument":"N50",
             "settings":{"general":{"chart":"prem","tf":1,"fresh":False,"win_from":"09:16","win_to":"09:18"},
