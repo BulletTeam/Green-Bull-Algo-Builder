@@ -576,6 +576,56 @@ class PartitionReadTests(unittest.TestCase):
         self.assertEqual(opr.call_count,2)
         self.assertEqual(receipt["option_rows"],0)
 
+    def test_internal_long_profile_preserves_receipt_model_and_legacy_limits(self):
+        from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
+        def direct(c,scope,a,b,*,reviewed_days,excluded,expiry_scope,typed_consumer):
+            contracts,rows=self.option_read(c,scope,a,b,reviewed_days=reviewed_days,
+                                           excluded=excluded,expiry_scope=expiry_scope)
+            # Exact local SQL cap is independent of the internal profile.
+            self.assertLessEqual(len(rows)+sum(excluded.values()),h.MAX_OPTION_ROWS)
+            self.assertLessEqual(len(contracts),h.MAX_CONTRACTS)
+            return contracts,typed_consumer(contracts,iter(rows))
+        (whole,expected),_=self.read(monolithic=True)
+        policy=LongInputPolicy(3,1,2259,2,4*1024*1024,1024*1024,1125)
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=self.calendar),\
+                patch.object(h,"_spot_rows",side_effect=self.spot_read),\
+                patch.object(h,"_option_rows",side_effect=direct) as query,\
+                patch.object(h,"MAX_OPTION_ROWS",1505):
+            def read(**kw):
+                return read_partitioned_saved_history(self.pool,BODY,today=TODAY,
+                        partition_days=1,typed_source=True,experimental_stream_typed=True,**kw)
+            missing,rejected=read()
+            self.assertIsNone(missing)
+            self.assertEqual(rejected["reason"],"partition_aggregate_option_budget_exceeded")
+            query.reset_mock()
+            data,receipt=read(long_policy=policy)
+            self.assertEqual(query.call_count,3)
+            self.assertEqual(receipt,expected)
+            compact=h.builder_input(data,gb,compressed_prices=True,typed_series=data["_typed_series"])
+            eager=h.builder_input(whole,gb)
+            self.assertEqual(gb.replay_dataset_digest(compact),gb.replay_dataset_digest(eager))
+            self.assertEqual(data["_typed_series"].storage_info()["remaining_typed_payload_bytes"],0)
+            low=LongInputPolicy(3,1,2258,2,4*1024*1024,1024*1024,1125)
+            denied,evidence=read(long_policy=low)
+            self.assertIsNone(denied)
+            self.assertEqual(evidence["reason"],"partition_aggregate_option_budget_exceeded")
+            fewer=LongInputPolicy(3,1,2259,1,4*1024*1024,1024*1024,1125)
+            denied,evidence=read(long_policy=fewer)
+            self.assertIsNone(denied)
+            self.assertEqual(evidence["reason"],"partition_aggregate_contract_budget_exceeded")
+            narrow=LongInputPolicy(2,1,2259,2,4*1024*1024,1024*1024,1125)
+            query.reset_mock()
+            with self.assertRaises(ValueError):read(long_policy=narrow)
+            query.assert_not_called()
+        for options in (dict(typed_source=False,experimental_stream_typed=False),
+                        dict(typed_source=True,experimental_stream_typed=False),
+                        dict(typed_source=True,experimental_stream_typed=True,partition_days=2)):
+            with self.subTest(options=options),self.assertRaises(ValueError):
+                read_partitioned_saved_history(self.pool,BODY,today=TODAY,long_policy=policy,**options)
+        for bad in (False,0,733):
+            with self.assertRaises(ValueError):
+                LongInputPolicy(bad,1,2259,2,4*1024*1024,1024*1024,1125)
+
     def test_duplicate_option_tuple_across_partitions_is_not_stitched(self):
         def conflict(c,scope,a,b,**kw):
             contracts, rows=self.option_read(c,scope,a,b,**kw)

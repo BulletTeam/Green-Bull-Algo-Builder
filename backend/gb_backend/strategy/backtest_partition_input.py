@@ -140,7 +140,7 @@ def _consume_typed_partition(contracts, rows, *, scope, days, first, last,
 
 
 def read_partitioned_saved_history(pool, body, *, today=None,
-                                   partition_days=history.MAX_DAYS, typed_source=False, experimental_stream_typed=False):
+                                   partition_days=history.MAX_DAYS, typed_source=False, experimental_stream_typed=False, long_policy=None):
     """Assemble exact reviewed archive observations under ONE repeatable snapshot.
 
     Use the existing calendar/spot/option reader and canonical receipt. Every
@@ -148,13 +148,13 @@ def read_partitioned_saved_history(pool, body, *, today=None,
     single source is required across the entire window. We do not sum
     independent backtests or change the old route's 31-day cap.
 
-    Aggregate limits deliberately remain those of the existing in-memory
-    option reader; excess data fails closed, pending a bounded lazy-contract
-    engine and paginated report implementation. No provider request, local
-    archive, private archive or production DB mutation is performed here.
-    Typed source is an internal central saved-model opt-in, not a new limit
-    or default. The exact receipt remains the same; no full option list is
-    retained in the internal typed result.
+    Default aggregate limits remain those of the existing in-memory reader.
+    An explicit server-only long capacity profile is bounded independently
+    from individual SQL queries and applies only to direct typed source.
+    It is a benchmark prerequisite, not public historical admission.
+    No provider request, local archive, private archive or production DB
+    mutation is performed here. The exact receipt remains the same; no full
+    option list is retained in the internal typed result.
     """
     from gb_backend.database.market_inspector import calendar_rows, INDEX_SEGMENTS
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
@@ -163,11 +163,23 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         raise ValueError("invalid internal typed source scope")
     if type(experimental_stream_typed) is not bool or (experimental_stream_typed and not typed_source):
         raise ValueError("direct stream experiment requires typed central source")
+    from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
+    if long_policy is not None and (type(long_policy) is not LongInputPolicy or
+            not typed_source or not experimental_stream_typed or
+            partition_days != long_policy.partition_days):
+        raise ValueError("long policy requires direct typed source and exact partition width")
+    aggregate_rows = history.MAX_OPTION_ROWS if long_policy is None else long_policy.max_raw_option_rows
+    aggregate_series = history.MAX_CONTRACTS if long_policy is None else long_policy.max_series
+    source_scratch = history.MAX_OPTION_ROWS * 1024 if long_policy is None else long_policy.max_source_payload_bytes
+    typed_scratch = history.MAX_OPTION_ROWS * 128 if long_policy is None else long_policy.max_typed_payload_bytes
+    series_rows = history.MAX_OPTION_ROWS if long_policy is None else long_policy.max_series_rows
     today = today or datetime.now(IST).date()
     windows = plan_history_windows(body, today, partition_days=partition_days)
     if pool is None or pool.service != "reader":
         raise ValueError("market reader required")
     first, last = windows[0][0], windows[-1][1]
+    if long_policy is not None and (last-first).days+1 > long_policy.calendar_days:
+        raise ValueError("long source scope exceeds capacity profile")
     scope = dict(body, spot_source=None, option_archive="upstox_option")
     witness, reviewed, gaps = {}, set(), []
 
@@ -256,7 +268,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
 
         # Per-read cap and whole-window cap are distinct. The original SQL
         # limit counts raw rows, including audited out-of-session exclusions;
-        # keep that same aggregate limit and never publish partial history.
+        # keep defaults unchanged; an explicit long profile bounds only aggregate totals.
         contracts_by_id, key_ids = {}, {}
         options, excluded, raw_option_rows = [], {}, 0
         missing_options = set()
@@ -268,11 +280,11 @@ def read_partitioned_saved_history(pool, body, *, today=None,
             # contract limits. These are internal scratch bytes, not a new
             # historical admission cap or a total process-memory claim.
             sink = TypedOptionSeriesSink(
-                windows, reviewed, max_rows=history.MAX_OPTION_ROWS,
-                max_series=history.MAX_CONTRACTS,
-                max_source_payload_bytes=history.MAX_OPTION_ROWS * 1024,
-                max_typed_payload_bytes=history.MAX_OPTION_ROWS * 128,
-                max_series_rows=history.MAX_OPTION_ROWS)
+                windows, reviewed, max_rows=aggregate_rows,
+                max_series=aggregate_series,
+                max_source_payload_bytes=source_scratch,
+                max_typed_payload_bytes=typed_scratch,
+                max_series_rows=series_rows)
 
         def invalid_options(reason):
             if experimental_stream_typed and sink is not None:
@@ -304,13 +316,13 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                         expiry_scope=(first,last),typed_consumer=consume)
                     _validate_excluded(part_excluded,{d.isoformat() for d in days})
                     raw_option_rows+=summary["count"]+sum(part_excluded.values())
-                    if raw_option_rows>history.MAX_OPTION_ROWS:
+                    if raw_option_rows>aggregate_rows:
                         return invalid_options("partition_aggregate_option_budget_exceeded")
                     if len(contracts)>history.MAX_CONTRACTS:
                         return invalid_options("partition_contract_budget_exceeded")
                     if summary["contract_error"] is not None:
                         raise summary["contract_error"]
-                    if len(summary["contracts"])>history.MAX_CONTRACTS:
+                    if len(summary["contracts"])>aggregate_series:
                         return invalid_options("partition_aggregate_contract_budget_exceeded")
                     if summary["row_error"] is not None:
                         raise summary["row_error"]
@@ -332,7 +344,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                     expiry_scope=(first, last))
                 _validate_excluded(part_excluded, {d.isoformat() for d in days})
                 raw_option_rows += len(part) + sum(part_excluded.values())
-                if raw_option_rows > history.MAX_OPTION_ROWS:
+                if raw_option_rows > aggregate_rows:
                     return invalid_options("partition_aggregate_option_budget_exceeded")
                 if len(contracts) > history.MAX_CONTRACTS:
                     return invalid_options("partition_contract_budget_exceeded")
@@ -351,7 +363,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                     part_ids.add(identity)
                     contracts_by_id[identity] = contract
                     key_ids[key] = identity
-                if len(contracts_by_id) > history.MAX_CONTRACTS:
+                if len(contracts_by_id) > aggregate_series:
                     return invalid_options("partition_aggregate_contract_budget_exceeded")
 
                 seen, present = set(), set()

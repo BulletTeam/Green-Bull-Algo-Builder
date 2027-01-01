@@ -70,12 +70,18 @@ def _scope(body):
     return dict(body)
 
 
-def read_central_source(reader,scope):
+def read_central_source(reader,scope,*,long_policy=None):
     """Canonical source receipt and generation from one retained archive read."""
     scope=_scope(scope)
     witnessed=_WitnessedReader(reader,scope)
+    options={}
+    if long_policy is not None:
+        from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
+        if type(long_policy) is not LongInputPolicy:
+            raise ValueError("invalid internal long source policy")
+        options=dict(partition_days=long_policy.partition_days,long_policy=long_policy)
     data,receipt=read_partitioned_saved_history(witnessed,scope,typed_source=True,
-                                               experimental_stream_typed=True)
+                                               experimental_stream_typed=True,**options)
     if (data is None or witnessed.witness is None or receipt.get("state")!="stored_history" or
             receipt.get("calendar_verified") is not True or receipt.get("gaps")!=[]):
         raise ValueError("exact central source history unavailable")
