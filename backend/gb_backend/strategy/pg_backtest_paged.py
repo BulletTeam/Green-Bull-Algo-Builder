@@ -6,6 +6,7 @@ is performed in a database transaction. Only a verified frozen attempt can
 become an authoritative completed report; failed attempts remain private.
 """
 from dataclasses import asdict
+from contextlib import nullcontext
 from functools import wraps
 from hashlib import sha256
 import json
@@ -194,17 +195,20 @@ def _quota_errors(fn):
 @_quota_errors
 def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade, *,
                  binding, recheck_binding, max_archive_bytes, max_charts,
-                 max_legs_per_trade, max_trades):
+                 max_legs_per_trade, max_trades, publication_guard=None):
     """Stage, freeze, verify and atomically select one complete private attempt.
 
     transaction: zero-argument context factory for a fresh authenticated
     workspace connection. recheck_binding(c): fresh exact trusted binding
     (including source/receipt/run scope) in the final short transaction.
+    publication_guard is an optional trusted context factory entered only after
+    frozen verification, before the final core transaction (market lock first).
     Limits are mandatory internal budgets, not changes to the legacy API.
     On interruption there is deliberately no runtime DELETE; unselected
     attempts are unobservable through completed-report readers.
     """
-    if not callable(transaction) or not callable(recheck_binding) or not callable(render_trade):
+    if (not callable(transaction) or not callable(recheck_binding) or not callable(render_trade)
+            or (publication_guard is not None and not callable(publication_guard))):
         raise ValueError("invalid paged Backtest transaction or renderer")
     rid = reports.parse_run_id(run_id) if isinstance(run_id, str) else run_id
     if type(rid) is not UUID or not revision_hash_valid(digest):
@@ -269,7 +273,8 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
     trades.verify_staged_trade_result(frozen, from_frozen("trade", frozen.manifest.pages))
     _verify_charts(frozen_chart, result, from_frozen("chart", frozen_chart.pages),
                    max_charts, max_legs_per_trade)
-    with transaction() as c:
+    guard=publication_guard or nullcontext
+    with guard(), transaction() as c:
         # A prior same-request winner is immutable and can be replayed even
         # after archival; a new publication must recheck active identity and
         # current source/receipt binding. No render/decompression here.

@@ -169,7 +169,7 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
-    def backtest_saved_strategy(self,token,b,*,coverage_only=False,paged_limits=None):
+    def backtest_saved_strategy(self,token,b,*,coverage_only=False,paged_limits=None,prepared_snapshot=None):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
@@ -188,6 +188,12 @@ class TradingMixin:
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         paged=paged_limits is not None
+        snapshot_mode=prepared_snapshot is not None
+        if snapshot_mode:
+            from ..strategy import backtest_source_snapshot as snapshot_pipeline
+            if (type(prepared_snapshot) is not snapshot_pipeline.PreparedSourceSnapshot or
+                    source!="existing_archive" or "archive_end" not in b or (not coverage_only and not paged)):
+                raise ValueError("internal saved snapshot requires explicit central full window")
         if paged and (coverage_only or type(paged_limits) is not dict or
                 set(paged_limits)!={"max_archive_bytes","max_charts","max_legs_per_trade","max_trades"} or
                 any(type(v) is not int or v<1 for v in paged_limits.values())):
@@ -231,17 +237,28 @@ class TradingMixin:
                     or dataset.get("state")!="stored_history"):
                 raise Denied("archive_coverage_changed")
 
-        if paged:
-            # The internal mode retains only a complete freshly evaluated
-            # full-window candidate; a subset has no matching full receipt.
+        if paged or snapshot_mode:
             from contextlib import contextmanager
-            from ..strategy.pg_backtest_paged import retain_paged
 
             @contextmanager
             def transaction():
                 with self.workspace(token) as (conn,principal):
                     if principal!=owner:raise Denied("not_found")
                     yield conn
+
+        if snapshot_mode:
+            # Every snapshot store/frame read retains the originating
+            # authenticated session and verifies the same principal.
+            class SnapshotWorkspace:
+                @contextmanager
+                def workspace(self,principal):
+                    if principal!=owner:raise Denied("not_found")
+                    with transaction() as conn:yield conn
+
+        if paged:
+            # The internal mode retains only a complete freshly evaluated
+            # full-window candidate; a subset has no matching full receipt.
+            from ..strategy.pg_backtest_paged import retain_paged
 
             def retain_completed(coverage,candidate,render_trade):
                 if coverage.get("state")!="verified" or b["days"]!=coverage.get("max_days") or b["coverage_token"]!=coverage.get("coverage_token"):
@@ -251,6 +268,8 @@ class TradingMixin:
                 validate_candidate(coverage,candidate,scope)
                 if candidate.get("execution_eligible") is not False or candidate.get("live_orders_enabled") is not False:
                     raise Denied("backtest_report_scope_mismatch")
+                if snapshot_mode and candidate["dataset"]!=prepared_snapshot.receipt:
+                    raise Denied("archive_coverage_changed")
                 if source is not None:candidate=dict(candidate,archive_source=source)
 
                 def source_binding(selected):
@@ -264,11 +283,25 @@ class TradingMixin:
                                 revision_hash=saved["snapshot_hash"],scope=dict(candidate["dataset"]["scope"]))
 
                 expected=source_binding(binding)
+                guard_kwargs={}
+                if snapshot_mode:
+                    from ..database import backtest_source_generation as authority
+                    witness=prepared_snapshot.receipt["source_generation"]
+                    manifest=prepared_snapshot.published.manifest
+                    expected["snapshot"]=dict(generation=witness,model_sha256=manifest.model_sha256,
+                        seal_sha256=manifest.seal_sha256,receipt_sha256=manifest.receipt_sha256,
+                        binding_sha256=manifest.binding_sha256,engine_sha256=prepared_snapshot.binding["engine_sha256"])
+                    guard_kwargs["publication_guard"]=lambda:authority.publication_guard(self.market_reader,witness)
 
                 def recheck_binding(conn):
                     owned_revision(conn,owner,b["strategy_id"],b["snapshot_hash"])
                     current=None if source=="existing_archive" else route(conn,owner)
-                    return source_binding(current)
+                    result_binding=source_binding(current)
+                    if snapshot_mode:
+                        import algo_builder as engine
+                        result_binding["snapshot"]=dict(expected["snapshot"],
+                            engine_sha256=snapshot_pipeline._engine_sha(engine))
+                    return result_binding
 
                 # Refuse changed owner/revision/route before staging; the
                 # store independently checks again before publishing.
@@ -276,10 +309,14 @@ class TradingMixin:
                     if recheck_binding(conn)!=expected:
                         raise Denied("archive_coverage_changed")
                 return retain_paged(transaction,owner,run_id,digest,saved,candidate,render_trade,
-                    binding=expected,recheck_binding=recheck_binding,**paged_limits)
+                    binding=expected,recheck_binding=recheck_binding,**paged_limits,**guard_kwargs)
         proof_scope={} if coverage_only else {"full_window_request":(b["days"],b["coverage_token"])}
         if paged:proof_scope["retain_completed"]=retain_completed
-        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private,**proof_scope)
+        if snapshot_mode:
+            coverage=snapshot_pipeline.saved_snapshot_availability(self.market_reader,SnapshotWorkspace(),
+                owner,saved,prepared_snapshot,**archive_scope,**proof_scope)
+        else:
+            coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private,**proof_scope)
         # This internal candidate must never enter the public coverage JSON.
         candidate=coverage.get("_full_window_candidate")
         if coverage_only:

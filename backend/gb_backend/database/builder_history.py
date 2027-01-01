@@ -879,7 +879,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
                        compressed_prices=False, typed_source=False, experimental_weekly_typed=False, experimental_stream_typed=False,
-                       retain_completed=None):
+                       retain_completed=None,load_verified_snapshot=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -898,6 +898,10 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if load_verified_snapshot is not None and (not callable(load_verified_snapshot) or not auto
+            or private_archive is not None or compressed_prices or typed_source
+            or experimental_weekly_typed or experimental_stream_typed):
+        raise ValueError("verified source snapshot is internal central saved Backtest only")
     if retain_completed is not None and (not callable(retain_completed) or not capture_report or not auto):
         raise ValueError("completed report retention callback is internal saved Backtest only")
     if type(compressed_prices) is not bool or (compressed_prices and (not auto or private_archive is not None)):
@@ -929,7 +933,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             if (field=="from" and chosen<bound) or (field=="to" and chosen>bound):
                 raise ValueError("requested history outside saved strategy date bounds")
 
-    if auto:
+    if auto and load_verified_snapshot is None:
         archive_kwargs={"private_archive":private_archive} if private_archive else {}
         if typed_source:archive_kwargs["typed_source"]=True
         if experimental_weekly_typed:archive_kwargs["experimental_weekly_typed"]=True
@@ -956,7 +960,15 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
                 raise ValueError("enabled conditional case has no entry conditions")
         if auto:
-            if typed_source:
+            if load_verified_snapshot is not None:
+                # Only the trusted source-snapshot path supplies this bounded
+                # model and its exact verified receipt/expiry-day evidence.
+                D,receipt,expiry_dates=load_verified_snapshot()
+                if (receipt.get("state")!="stored_history" or
+                        any(receipt.get("scope",{}).get(k)!=v for k,v in scope.items())
+                        or receipt.get("calendar_verified") is not True or receipt.get("gaps")!=[]):
+                    raise Denied("archive_coverage_changed")
+            elif typed_source:
                 typed_series=data["_typed_series"]
                 # Save exact reviewed per-series dates before consuming the
                 # private typed frames and releasing their descriptors.
@@ -995,7 +1007,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                 key not in D.opt_contract_lot or D.opt_contract_lot[key]!=D.exp_lot[key[0]]
                 for key in D.opt):
             raise ValueError("exact consistent archived contract lots required")
-        if auto and private_archive is None:
+        if auto and private_archive is None and load_verified_snapshot is None:
             # The read owns the central archive. Remaining proof needs
             # only its exact receipt and already-materialized model.
             del data,by_id,expiry_dates
