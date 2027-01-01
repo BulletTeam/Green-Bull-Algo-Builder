@@ -45,6 +45,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_107').down_revision, 'core_106')
         self.assertEqual(revisions.get_revision('core_108').down_revision, 'core_107')
         self.assertEqual(revisions.get_revision('core_109').down_revision, 'core_108')
+        self.assertEqual(revisions.get_revision('core_110').down_revision, 'core_109')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -62,7 +63,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_109', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_110', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -181,6 +182,30 @@ class Tests(unittest.TestCase):
         self.assertIn('SECURITY DEFINER SET search_path=pg_catalog',sql)
         self.assertNotIn('DROP TABLE',sql)
         self.assertIn("SET version_num='core_109'",sql)
+
+    def test_paged_backtest_quota_migration_default_disabled_and_no_deletion(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_109:core_110',sql=True)
+        sql=output.getvalue()
+        for table in ('backtest_paged_quota','backtest_paged_owner_usage','backtest_paged_attempt_usage'):
+            self.assertIn('CREATE TABLE gb_private.'+table,sql)
+            self.assertNotIn('GRANT SELECT ON gb_private.'+table,sql)
+            self.assertNotIn('GRANT UPDATE ON gb_private.'+table,sql)
+        self.assertIn('INSERT INTO gb_private.backtest_paged_quota VALUES(true,0,0,0,0,0,0,0,0)',sql)
+        self.assertIn('SET LOCAL row_security=off',sql)
+        self.assertIn('c.relacl IS NULL',sql)
+        self.assertIn('actual AS MATERIALIZED',sql)
+        self.assertIn('CHECK(pending OR reserved_bytes=charged_bytes)',sql)
+        self.assertIn('DO $quota_acl$',sql)
+        self.assertIn('$quota_acl$;',sql)
+        self.assertIn('CREATE TRIGGER bpr_quota_reserve AFTER INSERT',sql)
+        self.assertIn('CREATE TRIGGER bpr_quota_charge_page AFTER INSERT',sql)
+        self.assertIn('CREATE TRIGGER bpr_quota_settle AFTER INSERT',sql)
+        self.assertIn("ERRCODE='GB001'",sql)
+        self.assertNotIn('DELETE FROM gb_private.backtest_paged_',sql)
+        self.assertNotIn('UPDATE gb_private.completed_backtest_reports',sql)
+        self.assertNotIn('DISABLE ROW LEVEL SECURITY',sql)
+        self.assertIn("SET version_num='core_110'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()

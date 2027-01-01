@@ -6,9 +6,11 @@ is performed in a database transaction. Only a verified frozen attempt can
 become an authoritative completed report; failed attempts remain private.
 """
 from dataclasses import asdict
+from functools import wraps
 from hashlib import sha256
 import json
 from uuid import UUID, uuid4
+from sqlalchemy.exc import DBAPIError
 
 from desk_auth import Denied
 from . import pg_backtest_reports as reports
@@ -177,6 +179,19 @@ def _verify_charts(manifest, report, fetch_page, max_charts, max_legs_per_trade)
         raise ValueError("frozen chart map witness mismatch")
 
 
+def _quota_errors(fn):
+    @wraps(fn)
+    def invoke(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except DBAPIError as exc:
+            if getattr(exc.orig,"sqlstate",getattr(exc.orig,"pgcode",None))=="GB001":
+                raise Denied("backtest_staging_quota_unavailable") from None
+            raise
+    return invoke
+
+
+@_quota_errors
 def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade, *,
                  binding, recheck_binding, max_archive_bytes, max_charts,
                  max_legs_per_trade, max_trades):

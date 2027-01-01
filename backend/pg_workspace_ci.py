@@ -179,7 +179,7 @@ def exercise_broker_self_enrollment(pools,key):
     print("BROKER SELF ENROLLMENT PASS: explicit provider proof, one atomic binding, encrypted credentials and cross-account denial",flush=True)
 
 
-def exercise_workspace(pools,directory):
+def exercise_workspace(pools,directory,quota_admin,quota_race_pool):
     init_key(directory)
     key=load_key(directory)
     try:init_key(directory);raise AssertionError("key overwritten")
@@ -560,6 +560,8 @@ def exercise_workspace(pools,directory):
         assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
         exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
+        from test_paged_backtest_quota_pg import exercise_paged_quota
+        exercise_paged_quota(auth,a,b,quota_admin,quota_race_pool)
         from test_completed_backtest_pg import exercise_completed_backtest
         exercise_completed_backtest(auth,pools["reader"],post,a,b,client)
         from test_paged_backtest_pg import exercise_paged_backtest
