@@ -7,6 +7,12 @@ Standalone command (existing fixture service, not regular 8-min CI):
 
 The PostgreSQL18 service must be newly started for this run, at loopback:5433
 with the exact fixture role/password and no gb_core or gb_market databases.
+Local isolated cloud runner: use GB_LONG_BACKTEST_BENCHMARK=local-disposable
+(without GITHUB_ACTIONS=true), same fixture flags and fixed loopback port,
+GB_PG_LOCAL_DATA_DIR=/tmp/gb-long-pg-<unique>/data or dedicated workspace path,
+GB_PG_LOCAL_SYSTEM_ID=<fresh pg_control system identifier>. No other databases,
+non-built-in roles or client sessions may exist. The connected server must
+match the local directory, PG18 and exact system identifier before any write.
 No production host/profile, no broker or provider calls, no automatic trigger.
 The ordinary CI does not execute this workload. The cold source run alone is
 minutes; allow enough time and memory/storage on the disposable runner.
@@ -22,11 +28,57 @@ from decimal import Decimal
 import hashlib
 
 def guard():
+    """Explicit mode selection, before importing or connecting to PostgreSQL."""
+    if os.getenv("GB_LONG_BACKTEST_BENCHMARK")=="local-disposable":
+        if (os.getenv("GITHUB_ACTIONS")=="true" or os.getenv("GB_PG_DISPOSABLE")!="yes"
+                or os.getenv("GB_PG_FIXTURE_PASSWORD")!="disposable-ci-fixture"
+                or os.getenv("GB_PG_PORT","5433")!="5433"
+                or any(os.getenv(key) for key in ("PGHOSTADDR","PGSERVICE","PGSERVICEFILE","PGOPTIONS"))):
+            raise SystemExit("Exact local disposable PG18 fixture required")
+        raw=os.getenv("GB_PG_LOCAL_DATA_DIR","")
+        sid=os.getenv("GB_PG_LOCAL_SYSTEM_ID","")
+        path=Path(raw)
+        try:
+            # Named dedicated data directory, no symlink aliases, no arbitrary
+            # server path. Also confirm local PG18 files exist before connecting.
+            resolved=path.resolve(strict=True)
+            workspace=Path("/workspace/scratch")
+            tmp=Path("/tmp")
+            under_allowed=(resolved.is_relative_to(workspace) or resolved.is_relative_to(tmp))
+            if (not path.is_absolute() or path!=resolved or not under_allowed
+                    or path.name!="data" or not (path.parent.name=="pg18-bench" or path.parent.name.startswith("gb-long-pg-"))
+                    or (path/"PG_VERSION").read_text().strip()!="18"
+                    or not (path/"global"/"pg_control").is_file()
+                    or not sid.isascii() or not sid.isdecimal() or not 1<=int(sid)<2**64
+                    or str(int(sid))!=sid):
+                raise ValueError("local fixture identity")
+        except (OSError,ValueError,RuntimeError):
+            raise SystemExit("Exact dedicated local PG18 data directory and system identifier required")
+        return str(path),sid
     if (os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("GB_PG_DISPOSABLE")!="yes"
             or os.getenv("GB_LONG_BACKTEST_BENCHMARK")!="disposable"
             or os.getenv("GB_PG_FIXTURE_PASSWORD")!="disposable-ci-fixture"
             or os.getenv("GB_PG_PORT","5433")!="5433"):
         raise SystemExit("Exact fresh disposable PG18 CI service required")
+    return None
+
+
+def verify_local_cluster(admin,identity):
+    """Require the connected server to be the exact fresh local cluster."""
+    if identity is None:
+        return
+    data_dir,system_id=identity
+    actual=admin.execute("SHOW data_directory").fetchone()[0]
+    sid=admin.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone()[0]
+    host,port,user=admin.execute("SELECT host(inet_server_addr()),inet_server_port(),current_user").fetchone()
+    databases={r[0] for r in admin.execute("SELECT datname FROM pg_database").fetchall()}
+    roles={r[0] for r in admin.execute("SELECT rolname FROM pg_roles WHERE left(rolname,3)<>'pg_'").fetchall()}
+    busy=admin.execute("SELECT 1 FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid() LIMIT 1").fetchone()
+    if ((actual,str(sid))!=(data_dir,system_id) or host!="127.0.0.1" or port!=5433
+            or user!="gb_admin" or databases!={"postgres","template0","template1"}
+            or roles!={"gb_admin"} or busy):
+        raise SystemExit("Connected server is not the exact fresh local disposable cluster")
+
 
 def marker(stage,**kw):
     print(json.dumps(dict(stage=stage,maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**kw)),flush=True)
@@ -167,7 +219,7 @@ def exercise(pools,admin):
         marker("pg_bytes",values=[str(x) for x in c.fetchone()])
 
 def main():
-    guard()
+    local_identity=guard()
     import psycopg
     from psycopg import sql
     from sqlalchemy import URL,create_engine
@@ -181,6 +233,7 @@ def main():
         version=admin.execute("SHOW server_version_num").fetchone()[0]
         if not 180000<=int(version)<190000:
             raise SystemExit("PostgreSQL18 required")
+        verify_local_cluster(admin,local_identity)
         if admin.execute("SELECT 1 FROM pg_database WHERE datname IN ('gb_core','gb_market')").fetchone():
             raise SystemExit("fresh disposable cluster required")
         try:
