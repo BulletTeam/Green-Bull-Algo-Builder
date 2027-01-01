@@ -164,6 +164,37 @@ def exercise_derivatives(pools,root):
     reject(lambda:read_dataset(ingest,dataset_request))
     reject(lambda:read_dataset(read,dict(dataset_request,option_archive="dhan")))
     assert read_dataset(read,dict(dataset_request,option_archive=None))[1]["option_rows"]==0
+    # Real, read-only SQL proof on the existing exact two-day fixture. Spy on
+    # the executed query arguments (wraps, not a synthetic query result) so
+    # the observation timestamps must be local even while both expiry
+    # predicates preserve the same whole-range contract-selection horizon.
+    from gb_backend.database import builder_history as bh
+    from unittest.mock import patch as spy_patch
+    f,l=dt.date.fromisoformat(FIRST),dt.date.fromisoformat(LAST)
+    with read.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        expected_contracts,expected_rows=bh._option_rows(c,dataset_request,f,l)
+        actual_contracts={};actual_rows=[]
+        partition_day=f
+        while partition_day<=l:
+            with spy_patch.object(bh,"q",wraps=bh.q) as queries:
+                these_contracts,these_rows=bh._option_rows(
+                    c,dataset_request,partition_day,partition_day,expiry_scope=(f,l))
+            assert len(queries.call_args_list)==2,queries.call_args_list
+            lo,hi=plans.epoch_bounds(partition_day,partition_day)
+            assert all(call.kwargs["lo"]==lo and call.kwargs["hi"]==hi
+                       for call in queries.call_args_list)
+            assert queries.call_args_list[0].kwargs["first"]==f
+            assert queries.call_args_list[0].kwargs["expiry_limit"]==l+dt.timedelta(days=45)
+            assert queries.call_args_list[0].kwargs["cap"]==bh.MAX_CONTRACTS+1
+            assert queries.call_args_list[1].kwargs["cap"]==bh.MAX_OPTION_ROWS+1
+            actual_contracts.update({r["series_id"]:r for r in these_contracts})
+            actual_rows.extend(these_rows)
+            partition_day+=dt.timedelta(days=1)
+        assert actual_contracts=={r["series_id"]:r for r in expected_contracts}
+        assert sorted(actual_rows,key=lambda r:(r["series_id"],r["ts"],r["revision_epoch"]))==expected_rows
+        assert len(actual_rows)==n
+    print("BOUNDED OPTION PARTITION SQL PASS: local observation timestamps, global expiry horizon, exact retained rows",flush=True)
     print("BUILDER HISTORY PASS: exact canonical PostgreSQL sources, shared engine input, unknown liquidity and no fallback",flush=True)
     # Existing historical pricing/OI/levels engine now reads the central
     # archive via the same API, not a parallel model implementation.
@@ -415,6 +446,22 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         if not page:break
         assert store.apply_plan(ingest,page,plans.report(page)["sha256"])["state"]=="imported"
         if cursor is None:break
+    # Real reviewed-calendar/spot/option PostgreSQL receipt, not a
+    # transport simulation. Existing one-day automatic archive fixture is
+    # sufficient to prove the partition reader is connected to these exact
+    # retained rows; no route changes or new fixture records.
+    from gb_backend.database import builder_history as bh
+    from gb_backend.strategy.backtest_partition_input import read_partitioned_saved_history
+    partition_scope=dict(instrument="N50",first=first,last=first)
+    selected=dt.date.fromisoformat(first);clock=dt.date(2026,12,6)
+    monolithic,mono_receipt=bh._automatic_history(pools["reader"],partition_scope,
+                                                selected,selected,clock)
+    segmented,split_receipt=read_partitioned_saved_history(
+        pools["reader"],partition_scope,today=clock,partition_days=1)
+    assert segmented is not None and segmented==monolithic
+    assert split_receipt==mono_receipt and split_receipt["spot_rows"]==375
+    assert split_receipt["option_rows"]>0 and not split_receipt["execution_eligible"]
+    print("PARTITIONED SAVED HISTORY PG PASS: reviewed calendar, exact single spot source, global canonical receipt",flush=True)
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(root/"runtime"),pools["reader"])
     origin="https://desk.example"
     app=create_app(None,origin,auth=auth)

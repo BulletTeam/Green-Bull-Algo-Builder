@@ -16,7 +16,7 @@ from gb_backend.database.pg_index_minutes import EPOCH, INSTRUMENTS, SOURCE, UPS
 from gb_backend.database.reference_plans import canonical
 
 
-MAX_WINDOW_DAYS = 732  # At most two years of calendar planning, including leap days.
+MAX_WINDOW_DAYS = history.MAX_PARTITIONED_CALENDAR_DAYS
 
 
 def plan_history_windows(body, today, *, partition_days=history.MAX_DAYS):
@@ -172,17 +172,18 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         # keep that same aggregate limit and never publish partial history.
         contracts_by_id, key_ids = {}, {}
         options, excluded, raw_option_rows = [], {}, 0
-        for _, _, days in partitions:
+        for a, b, days in partitions:
             if not days:
                 continue
             part_excluded = {}
             try:
-                # Keep first/last GLOBAL; reviewed_days narrows actual
-                # observations while expiry selection sees the same horizon
-                # that the monolithic reader and shared engine would see.
+                # Apply local timestamp/day predicates to both SQL queries.
+                # Independently retain the validated global expiry horizon so
+                # the monolithic reader's exact contract selection is intact.
                 contracts, part = history._option_rows(
-                    connection, scope, first, last,
-                    reviewed_days=days, excluded=part_excluded)
+                    connection, scope, a, b,
+                    reviewed_days=days, excluded=part_excluded,
+                    expiry_scope=(first, last))
                 _validate_excluded(part_excluded, {d.isoformat() for d in days})
                 raw_option_rows += len(part) + sum(part_excluded.values())
                 if raw_option_rows > history.MAX_OPTION_ROWS:
