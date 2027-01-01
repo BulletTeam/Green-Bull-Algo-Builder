@@ -125,6 +125,89 @@ def exercise_source_snapshot_pipeline(pools,admin,owner,saved,settings,scope,eng
         assert second.receipt["source_generation"]!=stage["receipt"]["source_generation"]
         assert second.published.attempt_id!=first.published.attempt_id
         assert engine.replay_dataset_digest(load(second))==engine.replay_dataset_digest(baseline)
+        # Reuse the existing real owner-scoped workspace and actual shared
+        # evaluator through the saved route. This is a trusted auth fixture,
+        # not a new HTTP endpoint or a physical browser acceptance claim.
+        from contextlib import contextmanager
+        from uuid import uuid4
+        from gb_backend.workspace.trading import TradingMixin
+        from gb_backend.strategy import pg_backtest_paged as paged_reports
+        with pools["identity"].transaction() as c:
+            other=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='bob'")).scalar_one()
+        class Host(TradingMixin):
+            market_reader=reader
+            @contextmanager
+            def workspace(self,token):
+                if token not in ("owner","other"):raise Denied("authentication_required")
+                principal=owner if token=="owner" else other
+                with workspace.workspace(principal) as conn:yield conn,principal
+        host=Host()
+        body=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                  archive_end=scope["last"],archive_source="existing_archive")
+        ordinary=host.backtest_saved_strategy("owner",body,coverage_only=True)
+        legacy=host.backtest_saved_strategy("owner",dict(body,days=ordinary["max_days"],
+                    coverage_token=ordinary["coverage_token"],run_id=str(uuid4())))
+        assert legacy["backtest_performed"] and legacy["result"]["trades"]
+        assert "source_generation" not in legacy["dataset"]
+        report_limits=dict(max_archive_bytes=16*1024*1024,max_charts=64,
+                           max_legs_per_trade=8,max_trades=64)
+        report_holds=[]
+        real_report_query=paged_reports._q
+        def observe_report(c,sql,**params):
+            if "INSERT INTO gb_private.completed_backtest_reports" in sql:
+                assert not writer_lock_available()
+                report_holds.append(True)
+            return real_report_query(c,sql,**params)
+        with patch.object(pipeline,"read_partitioned_saved_history",side_effect=AssertionError("warm archive rescan")), \
+             patch.object(history,"_automatic_history",side_effect=AssertionError("warm raw history")), \
+             patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
+            warm=host.backtest_saved_strategy("owner",body,coverage_only=True,prepared_snapshot=second)
+            assert warm["state"]=="verified" and warm["covered_dates"]==ordinary["covered_dates"]
+            assert warm["coverage_token"]!=ordinary["coverage_token"]
+            assert warm["source_generation"]==second.receipt["source_generation"]
+            assert evaluate.call_count==1
+            req=dict(body,days=warm["max_days"],coverage_token=warm["coverage_token"],run_id=str(uuid4()))
+            with patch.object(paged_reports,"_q",side_effect=observe_report):
+                result=host.backtest_saved_strategy("owner",req,paged_limits=report_limits,prepared_snapshot=second)
+            assert report_holds==[True] and writer_lock_available()
+            assert evaluate.call_count==2
+            assert result["result"]==legacy["result"],(result["result"],legacy["result"])
+            assert {k:v for k,v in result["dataset"].items() if k!="source_generation"}==legacy["dataset"]
+            assert result["input_snapshot"]==legacy["input_snapshot"]
+            assert result["input_snapshot_canonical_json"]==legacy["input_snapshot_canonical_json"]
+            assert host.read_backtest_report("owner",dict(run_id=req["run_id"]))==result
+            listed=host.saved_backtest_reports("owner",dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"]))
+            assert any(x["run_id"]==req["run_id"] for x in listed["items"])
+            for i,trade in enumerate(result["result"]["trades"]):
+                for leg in range(len(trade["legs"]) if trade.get("basket") else 1):
+                    chart_body=dict(trade_index=i,leg_index=leg)
+                    assert host.read_backtest_chart("owner",dict(chart_body,run_id=req["run_id"]))==host.read_backtest_chart(
+                        "owner",dict(chart_body,run_id=legacy["run_id"]))
+            _reject(lambda:host.read_backtest_report("other",dict(run_id=req["run_id"])))
+            _reject(lambda:host.backtest_saved_strategy("owner",dict(req,run_id=str(uuid4()),coverage_token="0"*64),
+                paged_limits=report_limits,prepared_snapshot=second),"archive_coverage_changed")
+            assert evaluate.call_count==2
+
+            # Commit a source correction/restore after frozen report verification
+            # and before final core parent selection. Actual guard must deny.
+            real_verify=paged_reports._verify_charts
+            def changed_after_verify(*args,**kwargs):
+                result=real_verify(*args,**kwargs)
+                advance_generation()
+                return result
+            stale=dict(req,run_id=str(uuid4()))
+            with patch.object(paged_reports,"_verify_charts",side_effect=changed_after_verify):
+                _reject(lambda:host.backtest_saved_strategy("owner",stale,paged_limits=report_limits,
+                    prepared_snapshot=second),"generation changed")
+            assert evaluate.call_count==3
+            _reject(lambda:host.read_backtest_report("owner",dict(run_id=stale["run_id"])))
+            # Old immutable historical run remains idempotently readable, but
+            # a new run matching stale preview receipt cannot evaluate.
+            assert host.backtest_saved_strategy("owner",req,paged_limits=report_limits,prepared_snapshot=second)==result
+            _reject(lambda:host.backtest_saved_strategy("owner",dict(req,run_id=str(uuid4())),
+                paged_limits=report_limits,prepared_snapshot=second),"generation changed")
+            assert evaluate.call_count==3
+        print("WARM SAVED SNAPSHOT ROUTE PG PASS: exact owner/revision/coverage, actual shared engine and paged report/chart/history parity, no archive rescan, guarded stale rejection before evaluator and before publication, immutable replay",flush=True)
         print("GUARDED CENTRAL MODEL SNAPSHOT PG PASS: same pinned source generation+canonical read, actual core seal and lock, no archive rescan on reuse, stale generation denied before lookup/publication, exact engine and chart parity",flush=True)
     finally:
         market_admin.dispose()
