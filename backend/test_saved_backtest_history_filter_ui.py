@@ -18,6 +18,7 @@ class SavedBacktestHistoryFilterTests(unittest.TestCase):
         host = script(root / "routes.py", "_QUANT_BUILDER_HOST")
         scenario = r"""
 
+
 const assert=require('node:assert/strict');
 function node(tag,text=''){
  return {tag,_text:text,children:[],value:'',validity:{valid:true},disabled:false,isConnected:true,hidden:false,
@@ -92,9 +93,13 @@ const status=panel=>walk(panel).find(n=>n.textContent?.startsWith('Cross-revisio
  requests.at(-1).resolve({items:summaries,truncated:true});await req;
  const field=name=>walk(panel).find(n=>n['aria-label']===name),button=id=>walk(panel).find(n=>n.tag==='button'&&n.textContent?.endsWith(' · '+id));
  assert.ok(field('Recorded window from'),'Retained history filter must be available');
- assert.match(button(runB).textContent,/2026-05-01 → 2026-05-31 · Observed sessions 18/);
- assert.match(button(runA).textContent,/Net ₹0.*Observed sessions 0/);
- assert.match(button(r3).textContent,/Recorded window Unavailable · Observed sessions Unavailable/);
+ assert.equal(button(runB).textContent,'2026-06-02 · Net ₹4 · '+runB);
+ assert.equal(button(runA).textContent,'2026-05-05 · Net ₹0 · '+runA);
+ assert.equal(button(r3).textContent,'2026-04-05 · Net ₹Unavailable · '+r3);
+ const adjacent=id=>{const btn=button(id),parent=walk(panel).find(n=>n.children.includes(btn));return parent.children[parent.children.indexOf(btn)+1];};
+ assert.equal(adjacent(runB).tag,'p');assert.equal(adjacent(runB).textContent,'Recorded window 2026-05-01 → 2026-05-31 · Observed sessions 18');
+ assert.equal(adjacent(runA).textContent,'Recorded window 2026-04-01 → 2026-04-30 · Observed sessions 0');
+ assert.equal(adjacent(r3).textContent,'Recorded window Unavailable · Observed sessions Unavailable');
  assert.ok(byText(panel,'Showing latest 100 results.'));
  const n=requests.length,stale=button(runB);
  const from=field('Recorded window from'),through=field('Recorded window through'),days=field('Observed sessions (exact)'),search=field('Run ID contains (literal)');

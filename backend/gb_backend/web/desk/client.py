@@ -630,9 +630,9 @@ function savedBacktestPanel(s,row,crossSession=null){
   if(!loadedHistory.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
   else if(filtered&&!visible.length)historyList.append(node('p','No loaded completed reports match these filters.'));
   for(const item of visible){
-    const open=node('button',item.created_at+' · Net ₹'+(item.net??'Unavailable')+
-      ' · Recorded window '+(item.from!==null?item.from+' → '+item.to:'Unavailable')+
-      ' · Observed sessions '+(item.days??'Unavailable')+' · '+item.run_id);open.type='button';
+    const open=node('button',item.created_at+' · Net ₹'+(item.net??'Unavailable')+' · '+item.run_id);open.type='button';
+    const metadata=node('p','Recorded window '+(item.from!==null?item.from+' → '+item.to:'Unavailable')+
+      ' · Observed sessions '+(item.days??'Unavailable'));
     open.onclick=async()=>{
      if(!attached()||!historyList.contains(open)||open.disabled)return;
      clearResult();const g=epoch,request=reportSeq;open.disabled=true;
@@ -646,7 +646,7 @@ function savedBacktestPanel(s,row,crossSession=null){
      }catch(e){if(current()){clearResult();output.textContent='Saved report unavailable: '+e.message;}}
      finally{open.disabled=false;}
     };
-    historyList.append(open);
+    historyList.append(open,metadata);
   }
   if(loadedHistory.truncated)historyList.append(node('p','Showing latest 100 results.'));
  };
