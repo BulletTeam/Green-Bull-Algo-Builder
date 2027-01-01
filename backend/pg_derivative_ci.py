@@ -313,6 +313,17 @@ def exercise_derivatives(pools,root):
             c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
                 (key,automatic_day+m,8000,8100,7900,8000,500,1500) for m in range(555,930)])
             c.execute("INSERT INTO ostate VALUES(?,?,375,?)",(key,1,"2026-10-23T10:00:00"))
+        # Reuse this existing disposable archive for the independent September
+        # weekly-partition proof. Its expiry and observation range do not
+        # intersect the October/November fixture queries below.
+        weekly_days=[dt.date(2026,9,1)+dt.timedelta(days=i) for i in range(9)]
+        weekly_rows=[(12,wall(d.isoformat(),m),10000,10100,9900,10000,500,1500)
+                     for d in weekly_days if d.weekday()<5 for m in range(555,930)]
+        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                  (12,"NSE_FO|91401|10-09-2026","N50","2026-09-10",26000,
+                   "CE",1,65,"SYNTHETIC CI NIFTY 26000 CE"))
+        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",weekly_rows)
+        c.execute("INSERT INTO ostate VALUES(12,1,?,?)",(len(weekly_rows),"2026-09-11T10:00:00"))
     paired_ids=[];term_ids=[];density_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
@@ -459,7 +470,7 @@ def exercise_derivatives(pools,root):
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
     exercise_dhan_option_receipts(pools)
     exercise_automatic_saved_backtest(pools,root,paired)
-    exercise_typed_seven_day_partitions(pools,root)
+    exercise_typed_seven_day_partitions(pools,paired)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
 
 
@@ -652,10 +663,9 @@ def exercise_automatic_saved_backtest(pools,root,archive):
 
 
 
-def exercise_typed_seven_day_partitions(pools,root):
+def exercise_typed_seven_day_partitions(pools,archive):
     """Actual disposable PG rows crossing a seven-calendar-day boundary."""
     from unittest.mock import patch
-    from store import OPT_SCHEMA
     from test_derivative_archive import wall
     from gb_backend.database import builder_history as bh
     from gb_backend.database.pg_index_minutes import SOURCE,apply_plan,report as spot_report
@@ -678,16 +688,6 @@ def exercise_typed_seven_day_partitions(pools,root):
              low="25999",close="26000",volume=100)
         for d in opens for m in range(555,930)])
     assert apply_plan(ingest,spot,spot_report(spot)["sha256"])["state"]=="imported"
-    archive=root/"typed-seven-day-options-fixture.db"
-    with sqlite3.connect(archive) as c:
-        for ddl in OPT_SCHEMA:c.execute(ddl)
-        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
-                  (1,"NSE_FO|91401|10-09-2026","N50","2026-09-10",26000,
-                   "CE",1,65,"SYNTHETIC CI NIFTY 26000 CE"))
-        rows=[(1,wall(d.isoformat(),m),10000,10100,9900,10000,500,1500)
-              for d in opens for m in range(555,930)]
-        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",rows)
-        c.execute("INSERT INTO ostate VALUES(1,1,?,?)",(len(rows),"2026-09-11T10:00:00"))
     cursor=None
     while True:
         page,cursor=plans.read_page(archive,"upstox_option",first,last,cursor,200,
@@ -731,7 +731,7 @@ def exercise_typed_seven_day_partitions(pools,root):
                    for _,params in contract_sql)
         assert all((params["lo"],params["hi"])==plans.epoch_bounds(*bound)
                    for (_,params),bound in zip(bar_sql,bounds))
-        assert result["backtest_performed"] and result["dataset"]["option_rows"]==len(rows)
+        assert result["backtest_performed"] and result["dataset"]["option_rows"]==len(opens)*375
         assert result["result"]["trades"] and result["_completed_charts"]
         outputs.append(result)
     assert outputs[0]==outputs[1]==outputs[2]
