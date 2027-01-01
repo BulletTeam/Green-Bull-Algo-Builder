@@ -30,8 +30,12 @@ def _nominal_span(spans):
             and spans[0][0]==555 and spans[0][1]>=930)
 
 
-def q(c,statement,**params):
-    return c.execute(text(statement),params)
+def q(c,statement,*,_option_stream_rows=0,**params):
+    stmt=text(statement)
+    if _option_stream_rows:
+        # Statement-local, never change the connection's subsequent queries.
+        stmt=stmt.execution_options(yield_per=_option_stream_rows)
+    return c.execute(stmt,params)
 
 
 def quant_lab_spot_inventory(pool, *, now=None):
@@ -281,32 +285,55 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
         if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
         keys.add(key)
     if not contracts:return [],[]
-    rows=q(c,f"""SELECT b.series_id,b.ts,b.trade_day,b.open,b.high,b.low,b.close,b.volume,b.oi,
+    stream=expiry_scope is not None
+    batch=2048
+    opts={"_option_stream_rows":batch} if stream else {}
+    result=q(c,f"""SELECT b.series_id,b.ts,b.trade_day,b.open,b.high,b.low,b.close,b.volume,b.oi,
             b.volume_zero_ambiguous,b.oi_zero_ambiguous,b.revision_epoch,b.batch_digest
         FROM gb_market.derivative_observations b
         WHERE b.series_id=ANY(:ids) AND b.ts>=:lo AND b.ts<:hi{day_clause}
         ORDER BY b.series_id,b.ts,b.revision_epoch LIMIT :cap""",
-        ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,**day_params,cap=MAX_OPTION_ROWS+1).mappings().all()
-    if len(rows)>MAX_OPTION_ROWS:raise ValueError("historical option candle budget exceeded")
-    previous=None
-    kept=[]
-    for r in rows:
-        local=datetime.fromtimestamp(r["ts"],IST)
-        identity=(r["series_id"],r["ts"])
-        day=r["trade_day"]
-        if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
-                or local.date()!=day or (reviewed_days is not None and day not in reviewed_days)):
-            raise ValueError("unsupported exact archived option observation")
-        previous=identity
-        if not 555<=local.hour*60+local.minute<930:
-            if reviewed_days is None:
-                raise ValueError("unsupported exact archived option observation")
-            if excluded is not None:
-                key=day.isoformat()
-                excluded[key]=excluded.get(key,0)+1
-            continue
-        kept.append(dict(r))
-    return contracts,kept
+        ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,**day_params,cap=MAX_OPTION_ROWS+1,**opts)
+    try:
+        rows=result.mappings().yield_per(batch) if stream else result.mappings().all()
+        if not stream and len(rows)>MAX_OPTION_ROWS:
+            raise ValueError("historical option candle budget exceeded")
+        previous=None
+        kept=[]
+        invalid=None
+        # The old buffered read checked the raw cap before inspecting rows.
+        # Count all rows (including excluded minutes and earlier invalid
+        # evidence) and defer stream errors to keep that overflow precedence.
+        projected=dict(excluded) if stream and excluded is not None else excluded
+        for count,r in enumerate(rows,1):
+            if stream and count>MAX_OPTION_ROWS:
+                raise ValueError("historical option candle budget exceeded")
+            if invalid is not None:continue
+            try:
+                local=datetime.fromtimestamp(r["ts"],IST)
+                identity=(r["series_id"],r["ts"])
+                day=r["trade_day"]
+                if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
+                        or local.date()!=day or (reviewed_days is not None and day not in reviewed_days)):
+                    raise ValueError("unsupported exact archived option observation")
+                previous=identity
+                if not 555<=local.hour*60+local.minute<930:
+                    if reviewed_days is None:
+                        raise ValueError("unsupported exact archived option observation")
+                    if projected is not None:
+                        key=day.isoformat()
+                        projected[key]=projected.get(key,0)+1
+                    continue
+                kept.append(dict(r))
+            except (ValueError,KeyError,TypeError,ArithmeticError,OSError) as exc:
+                if not stream:raise
+                invalid=exc.with_traceback(None)
+                kept.clear()
+        if stream and excluded is not None:excluded.update(projected)
+        if invalid is not None:raise invalid
+        return contracts,kept
+    finally:
+        if stream:result.close()
 
 
 def _canonical_row(row):
