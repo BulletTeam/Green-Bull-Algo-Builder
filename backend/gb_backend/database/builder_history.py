@@ -670,11 +670,13 @@ def engine_count(value,ambiguous=False):
     return float(value)
 
 
-def builder_input(data,engine):
+def builder_input(data,engine,*,compressed_prices=False):
     """Construct the existing Data object without a SQLite file or another engine.
 
     No global timeframe mutation. Caller uses the existing RUN_LOCK and normal
     engine timeframe handling for evaluation. No completeness/validity claims.
+    The central saved path may opt into immutable compressed OHLC storage;
+    other callers keep the ordinary eager model mapping.
     """
     np=engine.np
     if not data["spot"]:raise ValueError("historical spot data unavailable")
@@ -689,23 +691,32 @@ def builder_input(data,engine):
     grouped={}
     for row in data["options"]:grouped.setdefault(row["series_id"],[]).append(row)
     expiry_lots={}
-    for contract in data["contracts"]:
-        rows=grouped[contract["series_id"]]
-        ex=engine.day_int(contract["expiry"])
-        key=(ex,contract["option_type"],float(contract["strike"]))
-        if key in D.opt:raise ValueError("option strike precision collision")
-        times=np.array([int((datetime.fromtimestamp(r["ts"],IST)-WALL_EPOCH).total_seconds()//60)
-                        for r in rows],dtype="int64")
-        D.opt[key]=(times,*(np.array([float(r[k]) for r in rows],dtype="float64")
-                             for k in ("open","high","low","close")))
-        D.opt_liq[key]=(np.array([engine_count(r["volume"],r["volume_zero_ambiguous"]) for r in rows]),
-                        np.array([engine_count(r["oi"],r["oi_zero_ambiguous"]) for r in rows]),1)
-        lot=contract["lot_size"]
-        if lot is not None:D.opt_contract_lot[key]=lot
-        expiry_lots.setdefault(ex,set()).add(lot)
-        lo,hi=int(times[0]),int(times[-1])
-        if ex in D.exp_range:lo,hi=min(lo,D.exp_range[ex][0]),max(hi,D.exp_range[ex][1])
-        D.exp_range[ex]=(lo,hi)
+    seen_keys=set()
+    def price_series():
+        for contract in data["contracts"]:
+            rows=grouped[contract["series_id"]]
+            ex=engine.day_int(contract["expiry"])
+            key=(ex,contract["option_type"],float(contract["strike"]))
+            if key in seen_keys:raise ValueError("option strike precision collision")
+            seen_keys.add(key)
+            times=np.array([int((datetime.fromtimestamp(r["ts"],IST)-WALL_EPOCH).total_seconds()//60)
+                            for r in rows],dtype="int64")
+            prices=(times,*(np.array([float(r[k]) for r in rows],dtype="float64")
+                                 for k in ("open","high","low","close")))
+            D.opt_liq[key]=(np.array([engine_count(r["volume"],r["volume_zero_ambiguous"]) for r in rows]),
+                            np.array([engine_count(r["oi"],r["oi_zero_ambiguous"]) for r in rows]),1)
+            lot=contract["lot_size"]
+            if lot is not None:D.opt_contract_lot[key]=lot
+            expiry_lots.setdefault(ex,set()).add(lot)
+            lo,hi=int(times[0]),int(times[-1])
+            if ex in D.exp_range:lo,hi=min(lo,D.exp_range[ex][0]),max(hi,D.exp_range[ex][1])
+            D.exp_range[ex]=(lo,hi)
+            yield key,prices
+    if compressed_prices:
+        from ..strategy.backtest_model_archive import CompressedOptionPrices
+        D.opt=CompressedOptionPrices(price_series())
+    else:
+        D.opt=dict(price_series())
     for ex,lots in expiry_lots.items():
         if len(lots)==1 and None not in lots:D.exp_lot[ex]=next(iter(lots))
     engine._spot_finish(D,lambda *args:None,view=True)
@@ -764,11 +775,14 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None):
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
+                       compressed_prices=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
     starts trading, modifies settings or substitutes missing lot sizes.
+    Compressed prices are an internal central-only opt-in; the ordinary
+    saved strategy route stays eager until bounded source input is ready.
     """
     import json
     from copy import deepcopy
@@ -776,6 +790,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if type(compressed_prices) is not bool or (compressed_prices and (not auto or private_archive is not None)):
+        raise ValueError("compressed price model is central saved Backtest only")
     if auto:
         first,last=_saved_window(scope,today)
         validated=scope
@@ -820,7 +836,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
                 raise ValueError("enabled conditional case has no entry conditions")
         if auto:
-            D=builder_input(data,engine)
+            D=(builder_input(data,engine,compressed_prices=True) if compressed_prices
+               else builder_input(data,engine))
             from bisect import bisect_left
             expiries=D.expiries
             by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
@@ -848,6 +865,10 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                 key not in D.opt_contract_lot or D.opt_contract_lot[key]!=D.exp_lot[key[0]]
                 for key in D.opt):
             raise ValueError("exact consistent archived contract lots required")
+        if auto and private_archive is None:
+            # The read owns the central archive. Remaining proof needs
+            # only its exact receipt and already-materialized model.
+            del data,by_id,expiry_dates
         result=engine.clean(engine.backtest(D,raw))
         if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
             raise ValueError("backtest result exceeds response budget; narrow the date range")
