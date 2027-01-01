@@ -171,6 +171,48 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
  assert.equal(storage.get('gb_active_id'),undefined);
  assert.match(nodes.status.textContent,/detached draft/);
  assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ // A concurrent draft change after our pointer write must not leave
+ // our pointer persisted and bind that unrelated draft after a reload.
+ const foreignDraft=JSON.stringify({...defaults,general:{...defaults.general,lots:77}});
+ vm.runInContext('showTab("pre")',ctx);
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')originalSet('ab_S2',foreignDraft);};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(page(),'build');assert.equal(storage.get('ab_S2'),foreignDraft);
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined,'unconfirmed pointer written by this Load must be cleared');
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+
+ // Another window's distinct active identity is not ours to clear.
+ vm.runInContext('showTab("pre")',ctx);
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id'){originalSet('ab_S2',foreignDraft);originalSet('gb_active_id','other-window');}};
+ await loadButton().listeners.click();ctx.localStorage.setItem=originalSet;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),'other-window');
+ assert.equal(storage.get('ab_S2'),foreignDraft);
+ storage.delete('gb_active_id');
+
+ // A transient readback error after writing our pointer must also clean it.
+ vm.runInContext('showTab("pre")',ctx);
+ const originalGet=ctx.localStorage.getItem;let failReadback=false;
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')failReadback=true;};
+ ctx.localStorage.getItem=k=>{if(k==='ab_S2'&&failReadback){failReadback=false;throw Error('readback unavailable');}return originalGet(k);};
+ await loadButton().listeners.click();
+ ctx.localStorage.setItem=originalSet;ctx.localStorage.getItem=originalGet;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),undefined);
+
+ // If browser storage refuses cleanup, disable Update and tell the user
+ // not to reload until the persisted identity can be resolved.
+ vm.runInContext('showTab("pre")',ctx);
+ const originalRemove=ctx.localStorage.removeItem;
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='gb_active_id')originalSet('ab_S2',foreignDraft);};
+ ctx.localStorage.removeItem=k=>{if(k==='gb_active_id'&&storage.get(k)===saved.id)throw Error('remove unavailable');originalRemove(k);};
+ await loadButton().listeners.click();
+ ctx.localStorage.setItem=originalSet;ctx.localStorage.removeItem=originalRemove;
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ assert.match(nodes.status.textContent,/active identity could not be cleared or verified.*resolve storage before reloading/);
+ storage.delete('gb_active_id');
  vm.runInContext('showTab("pre")',ctx);
  await loadButton().listeners.click();
  assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,2);

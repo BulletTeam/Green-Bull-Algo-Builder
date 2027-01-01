@@ -518,18 +518,35 @@ function renderPresets() {
       localStorage.setItem('ab_S2',candidate);
       if(localStorage.getItem('ab_S2')!==candidate)throw Error('Draft write not confirmed');
       S=opened;
+      let pointerUncertain=false;
       if(copy){VLT.copyOrigin=origin;VLT.copyDraft=opened;VLT.folder=origin.folder;}
       else{
-        // If the pointer cannot be confirmed, keep the valid new draft
-        // detached instead of allowing Update to target an unverified ID.
+        // If another window changes either value, leave the draft detached.
+        // Only attach the active ID after both storage values are confirmed.
+        let attemptedPointerWrite=false;
         try{
-          localStorage.setItem('gb_active_id',origin.id);
-          if(localStorage.getItem('gb_active_id')===origin.id&&localStorage.getItem('ab_S2')===candidate)VLT.active=origin.id;
+          if(localStorage.getItem('ab_S2')===candidate&&localStorage.getItem('gb_active_id')===null){
+            attemptedPointerWrite=true;
+            localStorage.setItem('gb_active_id',origin.id);
+            if(localStorage.getItem('gb_active_id')===origin.id&&localStorage.getItem('ab_S2')===candidate)VLT.active=origin.id;
+          }
         }catch(_){}
+        if(attemptedPointerWrite&&VLT.active!==origin.id){
+          // Our write may have succeeded before readback failed. Do not
+          // leave that pointer attached to a different draft on reload,
+          // and never remove a different ID selected in another window.
+          try{
+            if(localStorage.getItem('gb_active_id')===origin.id){
+              localStorage.removeItem('gb_active_id');
+              if(localStorage.getItem('gb_active_id')===origin.id)pointerUncertain=true;
+            }
+          }catch(_){pointerUncertain=true;}
+        }
       }
       renderBuild();showTab('build');
       $('#status').textContent=copy?'Editing a new draft from '+origin.name+'. Saved original unchanged.':
         VLT.active===origin.id?'Loaded '+origin.name+'. Saved settings unchanged until you update.':
+          pointerUncertain?'Loaded a detached draft from '+origin.name+'. Browser active identity could not be cleared or verified. Update unavailable; keep this page open and resolve storage before reloading.':
           'Loaded a detached draft from '+origin.name+'. Browser active identity could not be confirmed; update unavailable.';
     }catch(_){say(action+' not confirmed. Current saved strategy is unchanged; check browser draft storage before retrying.');}
     finally{button.disabled=false;}
