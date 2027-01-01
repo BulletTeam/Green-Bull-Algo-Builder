@@ -170,6 +170,24 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  response=changedRule;const priorDownloads=downloads.length;await w.run.onclick();assert.equal(w.save.disabled,true);w.save.onclick();
  assert.equal(downloads.length,priorDownloads);assert.ok(panel.all().some(x=>x.textContent==='Invalid or changed setup research receipt.'));
  response=receipt;
+ // A malformed retained sample has always failed exact Inspect, but the
+ // result/JSON export gate must reject it before displaying a raw receipt.
+ for(const mutate of [
+  s=>s.conditions[0].slot_index=8,
+  s=>s.conditions=[],
+  s=>s.conditions.push({...s.conditions[0]}),
+  s=>s.conditions[0].left=101,
+  s=>s.conditions[0].state='bogus'
+ ]){
+  const forged=structuredClone(receipt);mutate(forged.days[0].cases[0].samples[0]);
+  assert.equal(dockSavedSetupCaseWitness(forged,day,0),null);
+  assert.equal(dockSavedSetupReceiptValid(forged,item,review,day,day),false,'uninspectable occurrence must not be accepted');
+  response=forged;const beforeTables=tables.length;await w.run.onclick();
+  assert.equal(w.save.disabled,true);w.save.onclick();assert.equal(downloads.length,priorDownloads);
+  assert.equal(tables.length,beforeTables);
+  assert.ok(panel.all().some(x=>x.textContent==='Invalid or changed setup research receipt.'));
+ }
+ response=receipt;
  reviewReply=exactReview;response=contract;await w.run.onclick();assert.equal(w.save.disabled,false);
  response=swapped;await w.run.onclick();assert.equal(w.save.disabled,true);
  reviewReply=review;response=receipt;
@@ -220,3 +238,72 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
         result=subprocess.run(["node","-e",harness+core+JS+checks],capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn("PASS",result.stdout)
+
+    @skipUnless(which("node"),"Node required for retained sample witness regression")
+    def test_existing_witness_accepts_real_scanner_variants(self):
+        """Do not reject actual normalized replay evidence to harden export."""
+        import json
+        from copy import deepcopy
+        from unittest.mock import patch
+        from gb_backend.strategy import revision_review
+        from gb_backend.strategy.setup_scan import scan
+        from test_setup_scan import SavedSetupScanTests
+        from test_paired_index_setup import PairedIndexSetupTests
+        from test_setup_context import RetainedSetupContextTests
+        from test_setup_premium_context import ExactPremiumContextTests
+
+        fixtures=[]
+        def add(label,f,receipt):
+            ref={k:f.saved[k] for k in ("strategy_id","snapshot_hash")}
+            with patch.object(revision_review,"export_owned",return_value=f.saved):
+                reviewed=revision_review.review(object(),"owner",ref["strategy_id"],ref["snapshot_hash"])
+            item={**ref,"instrument":reviewed["instrument"],"secondary_index":f.settings["general"].get("secondary_index")}
+            fixtures.append(dict(label=label,ref=ref,review=reviewed,receipt=receipt,item=item))
+        def spot(label,mutate=lambda _:None,kwargs=lambda _:{}):
+            f=SavedSetupScanTests();f.setUp();mutate(f)
+            add(label,f,scan(f.saved,f.rows,f.day,f.day,engine=f.engine,**kwargs(f)))
+        spot("session-local spot")
+        spot("incomplete day",lambda f:f.rows.pop(0))
+        spot("disabled case",lambda f:f.settings["cases"][0].update(on=False))
+        spot("time trigger",lambda f:f.settings["cases"][0].update(trigger="time",entry_time="09:20"))
+        def unary(f):
+            for i,row in enumerate(f.rows):
+                v=101+i//5;row.update(open=str(v),high=str(v+1),low=str(v-1),close=str(v))
+            f.settings["cases"][0]["entry"]=[f.engine.slot("close","rising","rsi")]
+        spot("unary with unused right operand",unary)
+        def grouped(f):
+            slot=f.engine.slot
+            f.settings["cases"][0]["entry"]=[slot("close","above","number",100),
+                dict(slot("close","below","number",100,join="OR"),group_open=1),
+                dict(slot("high","above","number",200),group_close=1)]
+        spot("grouped occurrence with genuine nonmatching rules",grouped)
+        spot("formula",lambda f:f.settings["cases"][0].update(entry=[dict(
+            f.engine.slot("close","above","number",200),left_formula="(close+high)",right_formula="open*2")]))
+        def premium(f):
+            f.fixed_selected_case();f.settings["general"]["chart"]="prem"
+        spot("exact premium session-local",premium,lambda f:dict(contract_data=f.contract_dataset()))
+        def multi(f):
+            c=f.fixed_selected_case()
+            ce=f.engine.default_leg("BUY","CE");pe=f.engine.default_leg("SELL","PE")
+            for leg,strike in ((ce,26000),(pe,25900)):
+                leg.update(exp="selected",expiry_date="2025-10-02",strike={"mode":"fixed","fixed":strike})
+            c["legs"]=[ce,pe]
+        spot("multi-leg with missing contract",multi,lambda f:dict(contract_data=f.contract_dataset()))
+        f=PairedIndexSetupTests();f.setUp();add("paired index",f,f.run_scan())
+        f=RetainedSetupContextTests();f.setUp();add("spot prefix",f,f.evaluate(f.rows1+f.rows2))
+        f=RetainedSetupContextTests();f.setUp();add("spot prefix gap",f,f.evaluate(f.rows1+f.rows3,f.third))
+        f=ExactPremiumContextTests();f.setUp();add("premium prefix",f,f.evaluate())
+        f=ExactPremiumContextTests();f.setUp();d=deepcopy(f.dataset);d["options"].pop(0);add("premium prefix gap",f,f.evaluate(d))
+        core=SCREEN_JS[SCREEN_JS.index("function setupScanReceiptMatches("):SCREEN_JS.index("function renderSetupScan(")]
+        checks=r"""
+const assert=require("node:assert/strict");
+assert.equal(fixtures.length,14);
+for(const {label,ref,review,receipt,item} of fixtures){
+ const verified=dockSavedSetupReviewedItem({items:[item]},review,ref);
+ assert.equal(dockSavedSetupReceiptValid(receipt,verified,review,receipt.start,receipt.end,receipt.source,receipt.context_start||null),true,label);
+ for(const day of receipt.days)for(const c of day.cases)
+  assert.ok(dockSavedSetupCaseWitness(receipt,day.day,c.case_index),label);
+}
+"""
+        result=subprocess.run(["node","-"],input=core+JS+"\nconst fixtures="+json.dumps(fixtures)+";\n"+checks,capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
