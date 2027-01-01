@@ -470,7 +470,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
                 source_policy="owner_private_upstox",reviewed_open_dates=sorted(d.isoformat() for d in expected_days),
                 calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
 
-def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None):
+def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None,full_window_request=None):
     """Prove selectable trading days within a requested completed archive cutoff."""
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
@@ -567,13 +567,33 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
     # Prove the engine can evaluate the exact saved strategy over this whole
     # trailing window, rather than treating any archived option as a match.
     candidate=dict(instrument=window["instrument"],first=eligible[-1],last=eligible[0])
-    try:proof=run_saved_backtest(pool,saved,candidate,today=today,**({"private_archive":private_archive} if private_archive else {}))
-    except ValueError:return unavailable("saved_strategy_archive_fit_unverified")
+    def coverage_for(receipt):
+        result=dict(identity,state="verified",reason=None,through_date=eligible[0],max_days=len(eligible),
+                    covered_dates=eligible,spot_source=receipt["scope"]["spot_source"],
+                    dataset_sha256=receipt["dataset_sha256"])
+        return dict(result,coverage_token=digest(result))
+
+    # A full-window Run may retain the very same fresh evaluation that proves
+    # coverage. Never attach a candidate to a Preview or a subset request.
+    report_requested=False
+    def report_when(receipt):
+        nonlocal report_requested
+        report_requested=(full_window_request[1]==coverage_for(receipt)["coverage_token"])
+        return report_requested
+
+    kwargs={"private_archive":private_archive} if private_archive else {}
+    if full_window_request is not None and full_window_request[0]==len(eligible):
+        kwargs.update(capture_report=True,report_when=report_when)
+    try:proof=run_saved_backtest(pool,saved,candidate,today=today,**kwargs)
+    except ValueError:
+        # Once the supplied token is verified, preserve the Run's original
+        # reporting error, rather than disguising it as missing archive fit.
+        if report_requested:raise
+        return unavailable("saved_strategy_archive_fit_unverified")
     if not proof["backtest_performed"]:return unavailable("saved_strategy_archive_fit_unverified")
-    result=dict(identity,state="verified",reason=None,through_date=eligible[0],max_days=len(eligible),
-                covered_dates=eligible,spot_source=proof["dataset"]["scope"]["spot_source"],
-                dataset_sha256=proof["dataset"]["dataset_sha256"])
-    return dict(result,coverage_token=digest(result))
+    coverage=coverage_for(proof["dataset"])
+    if report_requested:coverage["_full_window_candidate"]=proof
+    return coverage
 
 
 def _saved_result(saved,receipt,*,result=None):
@@ -685,7 +705,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False):
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -779,7 +799,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             unsafe={reason:count for reason,count in skipped.items()
                     if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
             if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
-        if capture_report:
+        if capture_report and (report_when is None or report_when(receipt)):
             result["report"]=engine.backtest_job_report(D,raw,{"inst":saved["instrument"]},result)
             charts=engine.completed_backtest_charts(D,raw,result)
             return dict(_saved_result(saved,receipt,result=result),_completed_charts=charts)

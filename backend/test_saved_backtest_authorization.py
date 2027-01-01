@@ -17,8 +17,8 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.sid=str(uuid4())
         self.digest="a"*64
         self.identity=dict(strategy_id=self.sid,snapshot_hash=self.digest)
-        self.coverage=dict(state="verified",coverage_token="b"*64,max_days=2,
-                           through_date="2026-11-27",covered_dates=["2026-11-27","2026-11-26"])
+        self.coverage=dict(state="verified",coverage_token="b"*64,max_days=3,
+                           through_date="2026-11-27",covered_dates=["2026-11-27","2026-11-26","2026-11-25"])
         self.body=dict(self.identity,days=2,coverage_token=self.coverage["coverage_token"])
         self.archive_proof=patch.object(builder_history,"saved_backtest_availability",return_value=self.coverage)
         self.prove=self.archive_proof.start()
@@ -67,7 +67,7 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             self.assertEqual(call.args,(self.conn,self.owner,self.sid,self.digest))
         run.assert_called_once_with(self.reader,self.saved,dict(
             first="2026-11-26",last="2026-11-27",instrument="N50"),capture_report=True)
-        self.prove.assert_called_once_with(self.reader,self.saved)
+        self.prove.assert_called_once_with(self.reader,self.saved,full_window_request=(2,self.body["coverage_token"]))
 
     def test_existing_archive_remains_an_explicit_separate_choice(self):
         self.route.return_value=(uuid4(),7)
@@ -93,7 +93,8 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.prove.call_count,2)
         for proof in self.prove.call_args_list:
             self.assertEqual(proof.args,(self.reader,self.saved))
-            self.assertEqual(proof.kwargs,{})
+        self.assertEqual(self.prove.call_args_list[0].kwargs,{})
+        self.assertEqual(self.prove.call_args_list[1].kwargs,{"full_window_request":(2,self.body["coverage_token"])})
         run.assert_called_once_with(self.reader,self.saved,dict(
             first="2026-11-26",last="2026-11-27",instrument="N50"),capture_report=True)
         self.route.assert_not_called()
@@ -150,7 +151,7 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
     def test_selected_archive_cutoff_is_passed_to_both_verification_and_replay(self):
         cutoff="2022-01-07"
         self.coverage.update(archive_end=cutoff,through_date="2022-01-07",
-                             covered_dates=["2022-01-07","2022-01-06"])
+                             covered_dates=["2022-01-07","2022-01-06","2022-01-05"])
         expected={"instrument":"N50","first":"2022-01-06","last":"2022-01-07"}
         with patch.object(revision_review,"owned_revision",return_value=self.saved), \
              patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":False}) as run:
@@ -159,11 +160,12 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.prove.call_count,2)
         for proof in self.prove.call_args_list:
             self.assertEqual(proof.args,(self.reader,self.saved))
-            self.assertEqual(proof.kwargs,{"archive_end":cutoff})
+        self.assertEqual(self.prove.call_args_list[0].kwargs,{"archive_end":cutoff})
+        self.assertEqual(self.prove.call_args_list[1].kwargs,{"archive_end":cutoff,"full_window_request":(2,self.body["coverage_token"])})
         run.assert_called_once_with(self.reader,self.saved,expected,capture_report=True)
 
     def test_tampering_with_the_requested_date_does_not_reuse_prior_proof(self):
-        def proof(*_,archive_end=None):
+        def proof(*_,archive_end=None,**kwargs):
             return dict(self.coverage,coverage_token=("c" if archive_end=="2022-01-05" else "b")*64)
         with patch.object(revision_review,"owned_revision",return_value=self.saved), \
              patch.object(builder_history,"run_saved_backtest") as run:
@@ -208,6 +210,104 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             run.assert_not_called()
             self.route.assert_not_called()
             self.prove.assert_not_called()
+
+    def test_reuse_refuses_changed_candidate_identity_receipt_and_day_scope(self):
+        from copy import deepcopy
+        identity={**self.identity,"instrument":"N50"}
+        scope=dict(instrument="N50",first="2026-11-25",last="2026-11-27",spot_source="legacy_gb_spot",option_archive="upstox_option")
+        self.coverage.update(identity,dataset_sha256="f"*64,spot_source=scope["spot_source"])
+        candidate=dict(identity,backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
+            dataset=dict(state="stored_history",scope=scope,dataset_sha256="f"*64,
+                         reviewed_open_dates=list(reversed(self.coverage["covered_dates"]))),
+            result={},_completed_charts={})
+        body=dict(self.body,days=3)
+        with patch.object(revision_review,"owned_revision",return_value=self.saved), \
+             patch.object(builder_history,"run_saved_backtest") as run, \
+             patch("gb_backend.strategy.pg_backtest_reports.retain",return_value={"retained":True}) as save:
+            for mutate in (
+                lambda x:x.update(strategy_id=str(uuid4())),
+                lambda x:x.update(snapshot_hash="0"*64),
+                lambda x:x["dataset"].update(dataset_sha256="0"*64),
+                lambda x:x["dataset"]["scope"].update(first="2026-11-26"),
+                lambda x:x["dataset"]["scope"].update(spot_source="upstox_spot"),
+                lambda x:x["dataset"]["scope"].update(option_archive="wrong"),
+                lambda x:x["dataset"].update(reviewed_open_dates=["2026-11-27"]),
+                lambda x:x.update(backtest_performed=False),
+            ):
+                broken=deepcopy(candidate);mutate(broken)
+                self.prove.return_value=dict(self.coverage,_full_window_candidate=broken)
+                with self.assertRaisesRegex(Denied,"archive_coverage_changed"):
+                    self.host.backtest_saved_strategy("owner-token",body)
+            run.assert_not_called();save.assert_not_called()
+            self.prove.return_value=dict(self.coverage,_full_window_candidate=deepcopy(candidate))
+            self.assertEqual(self.host.backtest_saved_strategy("owner-token",body),{"retained":True})
+            self.assertEqual(save.call_args.args[-2]["dataset"],candidate["dataset"])
+            self.assertNotIn("_completed_charts",save.call_args.args[-2])
+            run.assert_not_called()
+
+    def test_full_preview_and_run_share_fresh_evaluation_and_never_publish_private_proof(self):
+        from datetime import date
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from gb_backend.database.derivative_plans import wall_timestamp
+        from gb_backend.strategy import pg_backtest_reports as reports
+        import sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+        import algo_builder as engine
+
+        self.archive_proof.stop()
+        day="2025-10-01";minute=engine.day_int(day)*1440+555;ts,_=wall_timestamp(minute)
+        spot=[dict(minute=minute+i,open="24000",high="24002",low="23998",close="24001",volume=100)
+              for i in range(375)]
+        contracts=[dict(series_id="a"*64,expiry="2025-10-02",option_type="CE",strike="24000",lot_size=65)]
+        options=[dict(series_id="a"*64,ts=ts+i*60,trade_day=date.fromisoformat(day),
+                     open=str(px),high=str(px+1),low=str(px-1),close=str(px),volume=1000,oi=1000,
+                     volume_zero_ambiguous=False,oi_zero_ambiguous=False)
+                 for i in range(375) for px in [100 if i<20 else 102]]
+        model_scope=dict(instrument="N50",first=day,last=day,spot_source=builder_history.SOURCE,
+                         option_archive="upstox_option")
+        # Actual engine receives the same exact fixture receipt on both reads.
+        data,receipt=builder_history._dataset_receipt(model_scope,spot,contracts,
+                          [dict(r,trade_day=day) for r in options],reviewed_open_dates=[day])
+        self.saved["settings"]=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",
+              max_trades=1,slip=0.0,brokerage=0,charges_pct=0),ind={},cases=[dict(on=True,
+              trigger="time",entry_time="09:20",entry=[],exit=[],action="BUY",opt="CE",
+              sl={"mode":"none","val":0},tp={"mode":"none","val":0})])
+        self.saved["settings"]["general"].update({"from":day,"to":day})
+        self.host.market_reader=SimpleNamespace(service="reader",transaction=lambda:nullcontext(
+            SimpleNamespace(exec_driver_sql=lambda sql:None)))
+        with patch.object(revision_review,"owned_revision",return_value=self.saved), \
+             patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
+             patch("gb_backend.market_data.chart_sessions.reviewed_calendar_day",
+                   return_value=dict(status="open",spans=[[555,930]])), \
+             patch.object(builder_history,"_option_rows",return_value=(contracts,options)), \
+             patch.object(builder_history,"_spot_rows",return_value=spot), \
+             patch.object(builder_history,"_automatic_history",return_value=(data,receipt)) as read, \
+             patch.object(engine,"backtest",wraps=engine.backtest) as evaluate, \
+             patch.object(engine,"completed_backtest_charts",wraps=engine.completed_backtest_charts) as chart, \
+             patch.object(reports,"previous",return_value=None) as previous, \
+             patch.object(reports,"retain",side_effect=lambda c,o,r,d,s,v,ch:dict(v,run_id=str(r))) as retain:
+            body=dict(self.identity,archive_source="existing_archive",archive_end=day)
+            coverage=self.host.backtest_saved_strategy("owner-token",body,coverage_only=True)
+            self.assertEqual(coverage["state"],"verified")
+            self.assertNotIn("_full_window_candidate",coverage)
+            self.assertEqual((evaluate.call_count,read.call_count,chart.call_count),(1,1,0))
+            request=dict(body,days=1,coverage_token=coverage["coverage_token"],run_id=str(uuid4()))
+            result=self.host.backtest_saved_strategy("owner-token",request)
+            self.assertEqual(result["result"]["stats"]["all"]["net"],130)
+            self.assertEqual(result["dataset"]["dataset_sha256"],coverage["dataset_sha256"])
+            self.assertNotIn("_completed_charts",result)
+            self.assertEqual((evaluate.call_count,read.call_count,chart.call_count),(2,2,1))
+            self.assertTrue(retain.call_args.args[-1]["0:0"]["prem"])
+            previous.return_value=result
+            self.assertEqual(self.host.backtest_saved_strategy("owner-token",request),result)
+            self.assertEqual((evaluate.call_count,read.call_count,chart.call_count),(2,2,1))
+            previous.return_value=None
+            with self.assertRaisesRegex(Denied,"archive_coverage_changed"):
+                self.host.backtest_saved_strategy("owner-token",dict(request,run_id=str(uuid4()),coverage_token="0"*64))
+            self.assertEqual((evaluate.call_count,read.call_count,chart.call_count),(3,3,1))
+            retain.assert_called_once()
 
     @unittest.skipUnless(shutil.which("node"),"Node is required for browser-state verification")
     def test_saved_report_reopen_reads_only_original_run(self):
