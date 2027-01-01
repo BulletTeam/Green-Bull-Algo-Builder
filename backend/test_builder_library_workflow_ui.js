@@ -221,5 +221,80 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
  assert.equal(storage.get('gb_active_id'),saved.id);
  assert.equal(cnt('/api/vault/update'),0,'load never updates the saved strategy');
  assert.deepEqual(server[1],saved,'source saved strategy unchanged by load');
+ // JSON import is always a detached working draft. A saved Library
+ // record selected before import can never become its Update target.
+ vm.runInContext('showTab("pre")',ctx);
+ const imported=clone(defaults);imported.general.lots=19;
+ const fillImport=value=>{
+   const input=find(nodes['t-pre'],n=>n.tag==='textarea');
+   assert.ok(input);input.value=value;
+   const action=byLabel(nodes['t-pre'],'Import settings as new draft')||
+     find(nodes['t-pre'],n=>n.tag==='button'&&text(n).trim()==='Import');
+   assert.ok(action);action.listeners.click();
+ };
+ fillImport(JSON.stringify(imported));
+ assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,19);
+ assert.equal(storage.get('ab_S2'),currentDraft());
+ assert.equal(vm.runInContext('VLT.active',ctx),null,'imported draft cannot inherit an active saved strategy');
+ assert.equal(storage.get('gb_active_id'),undefined);
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ assert.deepEqual(server[1],saved);
+ vm.runInContext('setActive("original");showTab("pre")',ctx);
+ const preImport=currentDraft(),preImportRaw=storage.get('ab_S2');
+ for(const invalid of ['{','null','[]','{"general":3}','{"cases":[null]}']){
+   fillImport(invalid);
+   assert.equal(page(),'pre');assert.equal(currentDraft(),preImport);
+   assert.equal(storage.get('ab_S2'),preImportRaw);
+   assert.equal(storage.get('gb_active_id'),'original');
+ }
+ approve=false;fillImport(JSON.stringify(defaults));approve=true;
+ assert.equal(currentDraft(),preImport);assert.equal(storage.get('gb_active_id'),'original');
+
+ // Recovery protects the damaged original and temporary draft, even when
+ // the pasted JSON itself is valid.
+ storage.set('ab_S2','damaged-original');
+ vm.runInContext('GB_DRAFT_RECOVERY={raw:"damaged-original"}',ctx);
+ fillImport(JSON.stringify(defaults));
+ assert.equal(currentDraft(),preImport);assert.equal(storage.get('ab_S2'),'damaged-original');
+ assert.equal(storage.get('gb_active_id'),'original');
+ assert.match(text(nodes['t-pre']),/Resolve browser draft recovery/);
+ vm.runInContext('GB_DRAFT_RECOVERY=null',ctx);storage.set('ab_S2',preImportRaw);
+
+ // If the confirmation opens while another window changed draft storage,
+ // the Import must not overwrite the newer persisted draft.
+ const originalConfirm=ctx.confirm;
+ ctx.confirm=()=>{storage.set('ab_S2',foreignDraft);return true;};
+ fillImport(JSON.stringify(defaults));ctx.confirm=originalConfirm;
+ assert.equal(currentDraft(),preImport);assert.equal(storage.get('ab_S2'),foreignDraft);
+ assert.equal(storage.get('gb_active_id'),'original');
+ storage.set('ab_S2',preImportRaw);
+
+ // Failed identity removal must leave both original draft and identity.
+ ctx.localStorage.removeItem=k=>{if(k==='gb_active_id')throw Error('cannot detach');originalRemove(k);};
+ fillImport(JSON.stringify(defaults));ctx.localStorage.removeItem=originalRemove;
+ assert.equal(currentDraft(),preImport);assert.equal(storage.get('ab_S2'),preImportRaw);
+ assert.equal(storage.get('gb_active_id'),'original');assert.equal(vm.runInContext('VLT.active',ctx),'original');
+ // Failed draft write after a successful detachment does not replace the
+ // in-memory working draft, and no saved record can be accidentally updated.
+ ctx.localStorage.setItem=(k,v)=>{if(k==='ab_S2')throw Error('write unavailable');originalSet(k,v);};
+ fillImport(JSON.stringify(defaults));ctx.localStorage.setItem=originalSet;
+ assert.equal(currentDraft(),preImport);assert.equal(storage.get('ab_S2'),preImportRaw);
+ assert.equal(storage.get('gb_active_id'),undefined);
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(await vm.runInContext('updateActive()',ctx),false);
+ // A distinct pointer selected during browser persistence is not ours to
+ // clear. Do not publish the import in memory or attach that identity.
+ ctx.localStorage.setItem=(k,v)=>{originalSet(k,v);if(k==='ab_S2')originalSet('gb_active_id','other-window');};
+ fillImport(JSON.stringify(defaults));ctx.localStorage.setItem=originalSet;
+ assert.equal(page(),'pre');assert.equal(currentDraft(),preImport);
+ assert.equal(vm.runInContext('VLT.active',ctx),null);
+ assert.equal(storage.get('gb_active_id'),'other-window');
+ assert.match(text(nodes['t-pre']),/Import not confirmed.*resolve browser draft storage before retrying or reloading/);
+ storage.delete('gb_active_id');storage.set('ab_S2',preImportRaw);
+ fillImport(JSON.stringify(defaults));
+ assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,1);
+ assert.equal(storage.get('ab_S2'),currentDraft());assert.equal(storage.get('gb_active_id'),undefined);
+ assert.equal(cnt('/api/vault/update'),0);
+ assert.deepEqual(server[1],saved);
  console.log('Offline acceptance: legacy summary-only fallback + automatic durable receipt, exact report reopen without rerun, distinct runs and unchanged original settings PASS.');
 })().catch(e=>{console.error(e);process.exitCode=1});
