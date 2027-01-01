@@ -33,6 +33,7 @@ def _condition_summary(rows):
 
 def _review_leg(leg):
     return dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
+                expiry_date=leg.get("expiry_date") if leg["exp"]=="selected" else None,
                 lots=leg["lots"],strike_mode=leg["strike"]["mode"],partial_targets=leg["tg"]["on"],
                 stop_mode=leg["sl"]["mode"],target_mode=leg["tp"]["mode"],
                 strike=deepcopy(leg["strike"]),stop=deepcopy(leg["sl"]),

@@ -1,0 +1,265 @@
+"""Partitioned retained history uses one snapshot + the existing Builder engine."""
+from contextlib import nullcontext
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import sys
+import unittest
+
+from gb_backend.database import builder_history as h
+from gb_backend.database.derivative_identity import upstox_option_identity
+from gb_backend.database.derivative_plans import wall_timestamp
+from gb_backend.database.pg_index_minutes import EPOCH, SOURCE, UPSTOX_SOURCE
+from gb_backend.database.reference_plans import session_row
+from gb_backend.strategy.backtest_partition_input import plan_history_windows, read_partitioned_saved_history
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builder"))
+import algo_builder as gb
+
+
+FIRST, LAST, TODAY = date(2026, 12, 7), date(2026, 12, 9), date(2026, 12, 10)
+BODY = dict(instrument="N50", first=FIRST.isoformat(), last=LAST.isoformat())
+DAYS = {FIRST + timedelta(days=i) for i in range(3)}
+URL = "https://www.nseindia.com/market-data/holiday-calendar"
+
+
+def make_contract(side, key=None):
+    return upstox_option_identity(key or "NSE_FO|fixture_" + side, "N50",
+                                  "2026-12-16", "100", side, 1, 5, "FIXTURE " + side)
+
+
+class PartitionReadTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = Mock()
+        self.pool = SimpleNamespace(service="reader", transaction=Mock(
+            return_value=nullcontext(self.connection)))
+        self.contracts = [make_contract(side) for side in ("CE", "PE")]
+        self.calendar = {}
+        self.spot = {}
+        self.options = {}
+        for day in sorted(DAYS):
+            stamp = day.isoformat()
+            for segment in ("NSE_EQ", "NSE_FNO"):
+                self.calendar[(segment, stamp)] = session_row(
+                    segment, stamp, "open", URL, [("09:15", "15:30", URL)])
+            opening = (day-EPOCH).days * 1440 + 555
+            actual, _ = wall_timestamp(opening)
+            self.spot[day] = []
+            self.options[day] = []
+            for i in range(375):
+                # Non-constant closes across session boundary exercise
+                # continuous source arrays; all rows are simulated fixtures.
+                px = Decimal(100) + Decimal((i % 9) - 4) / 100
+                self.spot[day].append(dict(minute=opening+i, open=px, high=px+1,
+                                           low=px-1, close=px, volume=100))
+                for contract in self.contracts:
+                    cp = Decimal(50 if contract["option_type"] == "PE" else 100)
+                    if i >= 7 and contract["option_type"] == "CE":
+                        cp += Decimal(-50 if day == FIRST else 50)
+                    self.options[day].append(dict(series_id=contract["series_id"], ts=actual+i*60,
+                        trade_day=day, revision_epoch=0, open=cp, high=cp+1, low=cp-1,
+                        close=cp, volume=1000, oi=1000, volume_zero_ambiguous=False,
+                        oi_zero_ambiguous=False, batch_digest="e"*64))
+            
+    def spot_read(self, connection, scope, first, last, *, reviewed_days, excluded):
+        self.assertIs(connection, self.connection)
+        self.assertTrue(all(first <= d <= last for d in reviewed_days))
+        for d in reviewed_days:
+            excluded[d.isoformat()] = 2
+        return [r for d in sorted(reviewed_days) for r in self.spot[d]]
+
+    def option_read(self, connection, scope, first, last, *, reviewed_days, excluded, expiry_scope=None):
+        self.assertIs(connection, self.connection)
+        self.assertTrue(all(first<=day<=last for day in reviewed_days))
+        # The global expiry horizon must not shrink with each partition.
+        self.assertEqual(expiry_scope or (first,last),(FIRST,LAST))
+        for d in reviewed_days:
+            excluded[d.isoformat()] = 3
+        return self.contracts, sorted(
+            (r for d in reviewed_days for r in self.options[d]),
+            key=lambda r:(r["series_id"], r["ts"], r["revision_epoch"]))
+
+    def read(self, *, days=1, spot=None, options=None, monolithic=False):
+        with patch("gb_backend.database.market_inspector.calendar_rows",
+                   return_value=self.calendar) as cal, \
+                patch.object(h, "_spot_rows", side_effect=spot or self.spot_read) as spr, \
+                patch.object(h, "_option_rows", side_effect=options or self.option_read) as opr:
+            if monolithic:
+                result=h._automatic_history(self.pool, BODY, FIRST, LAST, TODAY)
+            else:
+                result=read_partitioned_saved_history(self.pool, BODY, today=TODAY,
+                                                      partition_days=days)
+            return result, (cal, spr, opr)
+
+    def test_completed_two_year_partition_plan_has_no_missing_or_repeated_dates(self):
+        body = dict(instrument="N50", first="2024-01-01", last="2025-12-31")
+        windows = plan_history_windows(body, TODAY)
+        self.assertEqual(len(windows), 24)
+        self.assertEqual(windows[0][0], date(2024,1,1))
+        self.assertEqual(windows[-1][-1], date(2025,12,31))
+        self.assertEqual(sum((b-a).days+1 for a,b in windows), 731)
+        self.assertTrue(all(b+timedelta(days=1)==c for (_,b),(c,_) in zip(windows,windows[1:])))
+        for changed in (dict(first="2023-12-01"),dict(last=TODAY.isoformat()),
+                        dict(last="2025-02-30"),dict(first="20240101"),dict(instrument="FAKE")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                plan_history_windows(dict(body, **changed), TODAY)
+        with self.assertRaises(ValueError):
+            plan_history_windows(body, TODAY, partition_days=32)
+
+    def test_partitioned_data_and_receipt_equal_exact_monolithic_snapshot(self):
+        (whole, receipt), _ = self.read(monolithic=True)
+        for days in (1,2,3,31):
+            with self.subTest(days=days):
+                self.pool.transaction.reset_mock()
+                self.connection.reset_mock()
+                (split, evidence), (cal,spr,opr) = self.read(days=days)
+                self.pool.transaction.assert_called_once_with()
+                self.connection.exec_driver_sql.assert_called_once_with(
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                cal.assert_called_once_with(self.connection, BODY["first"], BODY["last"])
+                self.assertIsNotNone(split)
+                self.assertEqual(split, whole)
+                self.assertEqual(evidence, receipt)
+                self.assertEqual(evidence["dataset_sha256"], receipt["dataset_sha256"])
+                self.assertFalse(evidence["coverage_verified"] or evidence["execution_eligible"])
+                self.assertEqual(evidence["excluded_outside_reviewed_session"],
+                                 {d.isoformat():3 for d in DAYS})
+                self.assertEqual(evidence["excluded_spot_outside_reviewed_session"],
+                                 {d.isoformat():2 for d in DAYS})
+                self.assertTrue(all(len(z.kwargs["reviewed_days"]) <= days
+                                    for z in opr.call_args_list))
+        # Same canonical underlying Data object contents; evaluate one
+        # uninterrupted engine run on each whole interval (not one per day).
+        raw = dict(general=dict(chart="spot",tf=1,win_from="09:15",win_to="09:23",
+                     sqoff="09:24",capital=1000,lots=2,size_mode="compound",max_lots=10,
+                     slip=0,brokerage=0,charges_pct=0,**{"from":BODY["first"],"to":BODY["last"]}),
+                   ind={},cases=[dict(on=True,name="Basket",trigger="time",
+                     entry_time="09:20",time_stop=2,basket={},legs=[
+                     dict(action="BUY",opt=side,strike=dict(mode="offset",off=0),
+                          sl=dict(mode="none"),tp=dict(mode="none")) for side in ("CE","PE")])])
+        with patch.object(gb,"BASE_TF",1), patch.object(gb,"SRC_CACHE",{}), \
+                patch.object(gb,"ADV_CACHE",{}):
+            d1=h.builder_input(whole,gb)
+            d2=h.builder_input(split,gb)
+            a=gb.clean(gb.backtest(d1,raw))
+            b=gb.clean(gb.backtest(d2,raw))
+            self.assertEqual(a,b)
+            self.assertEqual(len(b["trades"]),3)
+            self.assertFalse(any(t["open"] for t in b["trades"]))
+            # First loss affects future whole-lot compound sizing. A separate
+            # daily run would not retain this exact inter-session history.
+            self.assertNotEqual(b["trades"][0]["lots"],b["trades"][1]["lots"])
+
+    def test_actual_reader_binds_local_observations_and_global_expiry_horizon(self):
+        from gb_backend.database.derivative_plans import epoch_bounds
+        contract=self.contracts[0]
+        rows=[r for r in self.options[FIRST] if r["series_id"]==contract["series_id"]]
+        # SQL transport is mocked in this offline guard; the corresponding
+        # real disposable PostgreSQL test runs the same reader without mocks.
+        q1=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:[contract]))
+        q2=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:rows))
+        scope=dict(BODY,spot_source=SOURCE,option_archive="upstox_option")
+        with patch.object(h,"q",side_effect=[q1,q2]) as query, \
+                patch.object(h,"series_row",side_effect=lambda x:x):
+            contracts, observations=h._option_rows(self.connection,scope,FIRST,FIRST,
+                reviewed_days={FIRST},expiry_scope=(FIRST,LAST))
+        self.assertEqual(contracts,[contract])
+        self.assertEqual(observations,rows)
+        self.assertEqual(query.call_count,2)
+        for call in query.call_args_list:
+            lo,hi=epoch_bounds(FIRST,FIRST)
+            self.assertEqual((call.kwargs["lo"],call.kwargs["hi"]),(lo,hi))
+            self.assertEqual(call.kwargs["reviewed_days"],[FIRST])
+        self.assertEqual(query.call_args_list[0].kwargs["first"],FIRST)
+        self.assertEqual(query.call_args_list[0].kwargs["expiry_limit"],LAST+timedelta(days=45))
+        self.assertEqual(query.call_args_list[0].kwargs["cap"],h.MAX_CONTRACTS+1)
+        self.assertEqual(query.call_args_list[1].kwargs["cap"],h.MAX_OPTION_ROWS+1)
+        for horizon in ((FIRST+timedelta(days=1),LAST),(FIRST,FIRST-timedelta(days=1)),
+                        (FIRST,FIRST+timedelta(days=732)),(FIRST,LAST-timedelta(days=1)),[FIRST,LAST]):
+            with self.subTest(horizon=horizon), patch.object(h,"q") as query:
+                with self.assertRaisesRegex(ValueError,"invalid partition expiry horizon"):
+                    h._option_rows(self.connection,scope,FIRST,FIRST,
+                        reviewed_days={FIRST},expiry_scope=horizon)
+                query.assert_not_called()
+        with patch.object(h,"q") as query, self.assertRaisesRegex(ValueError,"invalid partition expiry horizon"):
+            h._option_rows(self.connection,scope,FIRST,LAST,reviewed_days={FIRST},
+                expiry_scope=(FIRST,LAST),exact_keys=[(LAST,"CE",Decimal("100"))])
+        query.assert_not_called()
+
+    def test_two_partial_sources_never_form_a_complete_window(self):
+        def partial(c, scope, a, b, **kw):
+            part=self.spot_read(c,scope,a,b,**kw)
+            days=kw["reviewed_days"]
+            if ((scope["spot_source"]==UPSTOX_SOURCE and FIRST not in days)
+                    or (scope["spot_source"]==SOURCE and FIRST in days)):
+                return []
+            return part
+        (data,receipt), (_,_,opr) = self.read(spot=partial)
+        self.assertIsNone(data)
+        self.assertEqual(receipt["state"],"history_unavailable")
+        self.assertTrue(receipt["gaps"])
+        self.assertIsNone(receipt["scope"]["spot_source"])
+        opr.assert_not_called()
+
+    def test_complete_fallback_source_applies_to_whole_window(self):
+        def partial_primary(c,scope,a,b,**kw):
+            part=self.spot_read(c,scope,a,b,**kw)
+            if scope["spot_source"]==UPSTOX_SOURCE and FIRST not in kw["reviewed_days"]:
+                return part[1:]
+            return part
+        (data,receipt), _ = self.read(spot=partial_primary)
+        self.assertIsNotNone(data)
+        self.assertEqual(receipt["scope"]["spot_source"],SOURCE)
+        self.assertEqual(receipt["spot_rows"],1125)
+
+    def test_aggregate_option_limit_counts_rows_and_excluded_minutes(self):
+        # Each daily partition fits (750 + 3 rows) but the total does not.
+        with patch.object(h,"MAX_OPTION_ROWS",1505):
+            (data,receipt), (_,_,opr) = self.read()
+        self.assertIsNone(data)
+        self.assertEqual(receipt["reason"],"partition_aggregate_option_budget_exceeded")
+        self.assertEqual(opr.call_count,2)
+        self.assertEqual(receipt["option_rows"],0)
+
+    def test_duplicate_option_tuple_across_partitions_is_not_stitched(self):
+        def conflict(c,scope,a,b,**kw):
+            contracts, rows=self.option_read(c,scope,a,b,**kw)
+            if FIRST in kw["reviewed_days"]:
+                return contracts,rows
+            changed=make_contract("CE","NSE_FO|different_key")
+            original=self.contracts[0]["series_id"]
+            rows=[dict(r,series_id=changed["series_id"]) if r["series_id"]==original else r for r in rows]
+            return [changed, self.contracts[1]],sorted(rows,key=lambda r:(r["series_id"],r["ts"]))
+        (data,receipt), _ = self.read(options=conflict)
+        self.assertIsNone(data)
+        self.assertTrue(any(g["reason"]=="unsupported_archived_option_evidence" for g in receipt["gaps"]))
+
+    def test_unknown_calendar_and_missing_option_day_never_pass(self):
+        removed=self.calendar.pop(("NSE_EQ",LAST.isoformat()))
+        (data,receipt),(_,spr,opr)=self.read()
+        self.assertIsNone(data)
+        self.assertEqual(receipt["reason"],"calendar_unavailable")
+        spr.assert_not_called();opr.assert_not_called()
+        self.calendar[("NSE_EQ",LAST.isoformat())]=removed
+        self.options[LAST]=[]
+        (data,receipt),_=self.read()
+        self.assertIsNone(data)
+        self.assertEqual(receipt["gaps"],[dict(date=LAST.isoformat(),reason="missing_exact_archived_options")])
+
+    def test_closed_only_partition_does_not_read_archive_or_break_whole_digest(self):
+        mid=FIRST+timedelta(days=1)
+        for segment in ("NSE_EQ","NSE_FNO"):
+            self.calendar[(segment,mid.isoformat())]=session_row(segment,mid.isoformat(),"closed",URL,[])
+        (whole, monolithic),_=self.read(monolithic=True)
+        (split, evidence),(_,spr,opr)=self.read()
+        self.assertEqual(whole,split)
+        self.assertEqual(evidence,monolithic)
+        self.assertNotIn(mid.isoformat(),evidence["reviewed_open_dates"])
+        self.assertEqual(spr.call_count,2)
+        self.assertEqual(opr.call_count,2)
+
+
+if __name__ == "__main__":
+    unittest.main()

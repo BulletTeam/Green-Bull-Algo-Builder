@@ -30,31 +30,39 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
     from gb_backend.database.derivative_plans import wall_timestamp
 
     day, expiry = "2025-10-01", "2025-10-02"
-    minute = engine.day_int(day) * 1440 + 555
-    ts, _ = wall_timestamp(minute)
-    spot = [dict(minute=minute+i, open="24000", high="24002", low="23998",
-                 close="24001", volume=100) for i in range(375)]
-    options = []
-    for i in range(375):
-        px = (100 if i < 10 else 105 if i < 20 else 108) if basket else (100 if i < 20 else 102)
-        options.append(dict(series_id="a"*64, ts=ts+i*60, trade_day=day,
-            open=str(px), high=str(px+1), low=str(px-1), close=str(px),
-            volume=1000, oi=1000, volume_zero_ambiguous=False, oi_zero_ambiguous=False))
-    scope = dict(instrument="N50", first=day, last=day, spot_source="legacy_gb_spot",
-                 option_archive="upstox_option")
+    # Keep the single-leg scenarios and the original 1695 basket outcome.
+    # A second chronological basket day has independent exit prices, P/L,
+    # date-scoped candles and chart keys; a duplicated report cannot pass.
+    dates = ["2025-09-30", day] if basket else [day]
+    basket_exits = [(108, 90), (110, 88)]
     contracts = [dict(series_id="a"*64, expiry=expiry, option_type="CE",
                       strike="24000", lot_size=65)]
     if basket:
         contracts.append(dict(series_id="b"*64, expiry="2025-10-09", option_type="PE",
                               strike="24000", lot_size=50))
+    spot, options = [], []
+    for index, session in enumerate(dates):
+        minute = engine.day_int(session) * 1440 + 555
+        ts, _ = wall_timestamp(minute)
+        spot.extend(dict(minute=minute+i, open="24000", high="24002", low="23998",
+                         close="24001", volume=100) for i in range(375))
         for i in range(375):
-            px=100 if i<10 else 93 if i<20 else 90
-            options.append(dict(series_id="b"*64,ts=ts+i*60,trade_day=day,
-                open=str(px),high=str(px+1),low=str(px-1),close=str(px),
-                volume=1000,oi=1000,volume_zero_ambiguous=False,oi_zero_ambiguous=False))
+            px = (100 if i < 10 else 105 if i < 20 else basket_exits[index][0]) if basket else (100 if i < 20 else 102)
+            options.append(dict(series_id="a"*64, ts=ts+i*60, trade_day=session,
+                open=str(px), high=str(px+1), low=str(px-1), close=str(px),
+                volume=1000, oi=1000, volume_zero_ambiguous=False, oi_zero_ambiguous=False))
+        if basket:
+            for i in range(375):
+                px=100 if i<10 else 93 if i<20 else basket_exits[index][1]
+                options.append(dict(series_id="b"*64,ts=ts+i*60,trade_day=session,
+                    open=str(px),high=str(px+1),low=str(px-1),close=str(px),
+                    volume=1000,oi=1000,volume_zero_ambiguous=False,oi_zero_ambiguous=False))
+    scope = dict(instrument="N50", first=dates[0], last=dates[-1], spot_source="legacy_gb_spot",
+                 option_archive="upstox_option")
     data, receipt = history._dataset_receipt(scope, spot, contracts, options,
-                                             reviewed_open_dates=[day])
-    expected_net=1695 if basket else 130
+                                             reviewed_open_dates=dates)
+    expected_net=3620 if basket else 130
+    expected_trades=len(dates)
     expected_levels=[
         dict(raw_entry=100,initial_sl=90,target=120,partial_targets=[dict(price=105,lots=1,tag="T1")]),
         dict(raw_entry=100,initial_sl=111,target=75,partial_targets=[dict(price=93,lots=1,tag="T1")]),
@@ -66,14 +74,17 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
         return dict(strategy_id=saved["strategy_id"], snapshot_hash=saved["snapshot_hash"],
                     instrument=saved["instrument"], state="unavailable" if unavailable else "verified",
                     reason="missing_archived_spot_minutes" if unavailable else None,
-                    max_days=None if unavailable else 1,
-                    covered_dates=[] if unavailable else [day], through_date=None if unavailable else day,
+                    max_days=None if unavailable else len(dates),
+                    covered_dates=[] if unavailable else list(reversed(dates)),
+                    through_date=None if unavailable else dates[-1],
                     coverage_token=None if unavailable else "c"*64,
                     spot_source="legacy_gb_spot", execution_eligible=False, live_orders_enabled=False)
 
     def synthetic_history(*_a, **_kw):
         if unavailable:
             raise AssertionError("Reopening a retained report must not load archive inputs or rerun")
+        assert _a[1] == dict(instrument="N50", first=dates[0], last=dates[-1]), _a[1]
+        assert [_a[2].isoformat(), _a[3].isoformat()] == [dates[0], dates[-1]]
         reads.append(True)
         return data, receipt
 
@@ -217,8 +228,33 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
         print("SAVED REPORT TABLE PASS: "+("/quant-lab" if quant else "Private Desk")+
               " 390px exact unwrapped cells, focusable horizontal scroll, no document overflow",flush=True)
 
-    def chart_button(leg=0):
-        return "Trade 1"+(" · Leg "+str(leg+1) if basket else "")+" · Saved chart"
+    def chart_button(leg=0, trade=0):
+        return "Trade "+str(trade+1)+(" · Leg "+str(leg+1) if basket else "")+" · Saved chart"
+
+    def check_session_chart(chart,trade,leg):
+        session_open=(engine.day_int(dates[trade])*1440+555)*60
+        assert chart["open"]==session_open
+        for kind in ("spot","prem"):
+            stamps=[bar["t"] for bar in chart[kind]]
+            assert stamps and stamps==sorted(set(stamps)),kind
+            assert all(session_open<=stamp<session_open+375*60 for stamp in stamps),kind
+            assert all(session_open<=mark["t"]<session_open+375*60 for mark in chart["marks"][kind]),kind
+        assert [item["date"] for item in chart["ctx"]]==dates[:trade+1]
+        assert chart["ctx"][-1]["today"] is True
+        assert chart["prem"][-1]["c"]==basket_exits[trade][leg]
+
+    def open_basket_chart(panel,page,run_id,trade,leg):
+        with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as opened:
+            panel.get_by_role("button",name=chart_button(leg,trade),exact=True).click()
+        response=opened.value
+        assert response.ok,response.text()
+        assert response.request.post_data_json==dict(run_id=run_id,trade_index=trade,leg_index=leg)
+        chart=response.json()
+        check_session_chart(chart,trade,leg)
+        expect(panel.get_by_text("Recorded historical chart · simulated trade",exact=True)).to_be_visible()
+        check_leg_levels(panel,chart,leg)
+        check_markers(page,chart)
+        return chart
 
     def check_leg_levels(panel,chart,leg):
         plan=expected_levels[leg]
@@ -294,6 +330,10 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                 page.get_by_text("Backtest saved revision", exact=True).click()
             run = page.get_by_role("button", name="Run historical backtest", exact=True)
             expect(run).to_be_enabled(timeout=15000)
+            if basket:
+                page.get_by_label("Trading days",exact=True).fill(str(len(dates)))
+                expect(page.get_by_text("Selected archive date window: "+dates[0]+" → "+dates[-1]+" · 2 listed sessions (IST).",exact=True)).to_be_visible()
+            expect(run).to_be_enabled()
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/saved")) as completed:
                 run.click()
             assert completed.value.ok, completed.value.text()
@@ -303,20 +343,28 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             assert (report["strategy_id"], report["snapshot_hash"]) == (identity["strategy_id"], identity["snapshot_hash"])
             assert report["input_snapshot"] == settings and report["dataset"]["dataset_sha256"] == receipt["dataset_sha256"]
             assert report["result"]["stats"]["all"]["net"] == expected_net
+            trades=report["result"]["trades"]
+            assert [trade["date"] for trade in trades]==dates
+            assert report["dataset"]["reviewed_open_dates"]==dates
+            assert report["result"]["meta"]["days"]==len(dates)
             if basket:
-                trade=report["result"]["trades"][0];legs=trade["legs"]
-                assert [l["chart_levels"] for l in legs]==expected_levels
-                assert [(l["act"],l["opt"],l["qty"],l["lot_size"],l["pnl"]) for l in legs]==[("BUY","CE",130,65,845),("SELL","PE",100,50,850)],legs
-                assert [l["expiry"] for l in legs]==["2025-10-02","2025-10-09"]
-                assert trade["qty"]==230 and trade["net"]==1695
-                assert [(e["kind"],e["why"],e["time"],e["quantity"],e["price"]) for l in legs for e in l["exit_details"]]==[
-                    ("exit","T1","09:25",65,105),("exit",legs[0]["why"],"09:35",65,108),
-                    ("exit","T1","09:25",50,93),("exit",legs[1]["why"],"09:35",50,90)],legs
+                assert completed.value.request.post_data_json["days"]==len(dates)
+                for index,trade in enumerate(trades):
+                    legs=trade["legs"]
+                    buy_exit,sell_exit=basket_exits[index]
+                    buy_pnl,sell_pnl=[(845,850),(975,950)][index]
+                    assert [l["chart_levels"] for l in legs]==expected_levels
+                    assert [(l["act"],l["opt"],l["qty"],l["lot_size"],l["pnl"]) for l in legs]==[("BUY","CE",130,65,buy_pnl),("SELL","PE",100,50,sell_pnl)],legs
+                    assert [l["expiry"] for l in legs]==["2025-10-02","2025-10-09"]
+                    assert trade["qty"]==230 and trade["net"]==buy_pnl+sell_pnl
+                    assert [(e["kind"],e["why"],e["time"],e["quantity"],e["price"]) for l in legs for e in l["exit_details"]]==[
+                        ("exit","T1","09:25",65,105),("exit",legs[0]["why"],"09:35",65,buy_exit),
+                        ("exit","T1","09:25",50,93),("exit",legs[1]["why"],"09:35",50,sell_exit)],legs
                 assert report["result"]["stats"]["all"]["dd"]==0
-            assert len(report["result"]["trades"]) == 1
+            assert len(trades)==expected_trades
             assert report["live_orders_enabled"] is False and report["execution_eligible"] is False
             expect(page.get_by_text("Automatically saved run " + run_id, exact=False)).to_be_visible()
-            expect(page.get_by_text("Trades 1 · Net ₹"+str(expected_net), exact=False)).to_be_visible()
+            expect(page.get_by_text("Trades "+str(expected_trades)+" · Net ₹"+str(expected_net), exact=False)).to_be_visible()
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as chart_response:
                 page.get_by_role("button", name=chart_button(), exact=True).click()
             assert chart_response.value.ok, chart_response.value.text()
@@ -324,7 +372,12 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             assert chart["spot"] and chart["prem"] and chart["marks"]["prem"]
             expect(page.get_by_text("Recorded historical chart · simulated trade", exact=True)).to_be_visible()
             check_markers(page, chart)
-            if basket: check_leg_levels(page,chart,0)
+            charts={(0,0):chart}
+            if basket:
+                check_leg_levels(page,chart,0)
+                check_session_chart(chart,0,0)
+                for i,j in ((0,1),(1,0),(1,1)):
+                    charts[(i,j)]=open_basket_chart(page,page,run_id,i,j)
 
         # A new, empty context signs in normally. A disappeared archive must
         # not prevent the retained report and exact historical chart opening.
@@ -350,8 +403,14 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report")) as reopened:
                 panel.get_by_role("button", name=run_id, exact=False).click()
             assert reopened.value.ok and reopened.value.json() == report
-            expect(panel.get_by_text("Trades 1 · Net ₹"+str(expected_net), exact=False)).to_be_visible()
+            expect(panel.get_by_text("Trades "+str(expected_trades)+" · Net ₹"+str(expected_net), exact=False)).to_be_visible()
             check_trade_table(panel, report)
+            if basket:
+                trade_rows=panel.get_by_role("region",name="Recorded trades",exact=True).locator("tbody tr")
+                expect(trade_rows).to_have_count(2)
+                for i,t in enumerate(report["result"]["trades"]):
+                    expect(trade_rows.nth(i).locator("td")).to_have_text([
+                        t["date"],t["in"],t["out"],t["side"],str(t["qty"]),format(t["net"],"g"),"Per-leg evidence"])
             # Reopened full receipt contains exact modeled trade details, never
             # an invented order/fill. No additional report request or rerun.
             detail=panel.locator("details").filter(has=page.get_by_text("Trade 1 · recorded details",exact=True)).last
@@ -421,15 +480,16 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             check_markers(page, chart)
             if basket:
                 check_leg_levels(panel,chart,0)
-                with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/report/chart")) as second:
-                    panel.get_by_role("button",name=chart_button(1),exact=True).click()
-                assert second.value.ok
-                check_leg_levels(panel,second.value.json(),1)
-                check_markers(page,second.value.json())
-                # The exact chart download still refers to the opened leg.
-                with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/report/chart")) as first:
-                    panel.get_by_role("button",name=chart_button(0),exact=True).click()
-                assert first.value.ok and first.value.json()==chart
+                check_session_chart(chart,0,0)
+                for (i,j), expected in charts.items():
+                    if (i,j)!=(0,0):
+                        assert open_basket_chart(panel,page,run_id,i,j)==expected,(i,j)
+                # The last selected chart is the second trade's second leg,
+                # not the first chart or a newly recomputed archive.
+                with page.expect_download() as downloaded:
+                    panel.get_by_role("button",name="Download exact saved chart JSON",exact=True).click()
+                assert json.loads(Path(downloaded.value.path()).read_text())==charts[(1,1)]
+                assert open_basket_chart(panel,page,run_id,0,0)==chart
             for button, expected in (("Download full saved report JSON", report),
                                      ("Download exact saved chart JSON", chart)):
                 with page.expect_download() as downloaded:
@@ -444,6 +504,6 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/strategies/archive")) as archived:
                 entry.get_by_role("button", name="Archive strategy", exact=True).click()
             assert archived.value.ok, archived.value.text()
-    print("COMPLETED BACKTEST BROWSER PASS: "+("/quant-lab" if quant else "/strategy-builder")+" 390px touch Builder -> actual engine (1 trade, net "+str(expected_net)+") -> "
+    print("COMPLETED BACKTEST BROWSER PASS: "+("/quant-lab" if quant else "/strategy-builder")+" 390px touch Builder -> actual engine ("+str(expected_trades)+" trade(s), net "+str(expected_net)+") -> "
           "auto-saved real PG run -> archive-unavailable fresh Library session -> identical report, chart and JSON downloads; "
           "exact spot/premium historical markers, unmatched/invalid marks not plotted, one archive read, no rerun, no external requests", flush=True)

@@ -32,6 +32,58 @@ function dockSavedSetupReviewedItem(list,review,ref){
   throw Error('Unsupported saved secondary index scope');
  return {strategy_id:ref.strategy_id,snapshot_hash:ref.snapshot_hash,instrument:item.instrument,secondary_index:secondary};
 }
+
+const dockSetupDecimal=value=>{
+ if(typeof value!=='number'&&typeof value!=='string')return null;
+ const text=String(value);
+ if(!/^\d+(?:\.\d+)?$/.test(text)||text.length>40)return null;
+ const [whole,fraction='']=text.split('.'),a=whole.replace(/^0+(?=\d)/,''),b=fraction.replace(/0+$/,'');
+ return b?a+'.'+b:a;
+};
+const dockSetupDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&x>='0001-01-01'&&
+ Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(Date.parse(x+'T00:00:00Z')).toISOString().slice(0,10)===x;
+function dockSetupSameLeg(actual,reviewed){
+ const lots=dockSetupDecimal(actual?.lots);
+ return !!actual&&!!reviewed&&lots!==null&&lots===dockSetupDecimal(reviewed.lots)&&
+  ['action','option_type','role','expiry','strike_mode'].every(k=>typeof actual[k]==='string'&&actual[k]===reviewed[k]);
+}
+function dockSetupLegEvidence(r,d,c,definition,reviewed=null){
+ // Only the session-local option snapshot contains ordered per-leg evidence.
+ // A premium context has its own separate single-contract witness.
+ const archived=r.option_archive==='upstox_option'&&!r.premium_contract;
+ if(!Array.isArray(definition.legs)||!Array.isArray(c.samples))return null;
+ const rows='contract_evidence' in c?c.contract_evidence:[];
+ if(!Array.isArray(rows))return null;
+ if(!archived||!definition.enabled)return rows.length===0?[]:null;
+ if(rows.length!==definition.legs.length)return null;
+ const states=['expired_before_day','exact_archived_contract_unavailable','complete_nominal_contract_session','missing_or_incomplete_contract_session'];
+ for(const [i,row] of rows.entries()){
+  const leg=definition.legs[i],expected=reviewed?.[i],fixed=leg?.expiry==='selected'&&leg?.strike_mode==='fixed';
+  if(!row||!leg)return null;
+  if(!fixed){
+   if(row.state!=='exact_selected_expiry_and_fixed_strike_required'||['expiry','option_type','strike','sample_closes','series_id','observed_minutes','observation_sha256','source_key','metadata_digest'].some(k=>k in row))return null;
+   continue;
+  }
+  const strike=dockSetupDecimal(row.strike);
+  if(!states.includes(row.state)||row.option_type!==leg.option_type||!dockSetupDay(row.expiry)||strike===null||strike==='0'||
+     expected&&(row.expiry!==expected.expiry_date||strike!==dockSetupDecimal(expected.strike?.fixed)))return null;
+  if(row.state==='expired_before_day'||row.state==='exact_archived_contract_unavailable'){
+   if((row.state==='expired_before_day')!==(row.expiry<d.day)||
+      ['sample_closes','series_id','observed_minutes','observation_sha256','source_key','metadata_digest'].some(k=>k in row))return null;
+   continue;
+  }
+  const complete=row.state==='complete_nominal_contract_session';
+  if(row.expiry<d.day||!dockSavedSetupHash(row.series_id)||!dockSavedSetupHash(row.observation_sha256)||!dockSavedSetupHash(row.metadata_digest)||
+     typeof row.source_key!=='string'||!row.source_key||!Number.isSafeInteger(row.observed_minutes)||row.observed_minutes<0||row.observed_minutes>375||
+     complete!==(row.observed_minutes===375))return null;
+  if(!complete){if('sample_closes' in row)return null;continue;}
+  if('sample_closes' in row){
+   if(!Array.isArray(row.sample_closes)||row.sample_closes.length!==c.samples.length||
+      row.sample_closes.some((x,j)=>!x||x.closed_at!==c.samples[j].closed_at||typeof x.close!=='string'||dockSetupDecimal(x.close)===null||dockSetupDecimal(x.close)==='0'))return null;
+  }else if(c.samples.length)return null;
+ }
+ return rows;
+}
 function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_spot',context=null){
  // Shared existing Screener receipt validator; no separate quantity or signal math.
  if(!DOCK_SETUP_ARCHIVES.includes(source)||!dockSavedSetupContextRange(first,last,context)||
@@ -40,15 +92,19 @@ function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_s
     (context&&r.scope!==(review.signal_chart==='prem'?'premium_retained_context_entry_conditions':'spot_retained_context_entry_conditions'))||
     r.cases.length!==review.cases.length||r.limitations.length>16||!r.limitations.every(x=>typeof x==='string'&&x.length<=512)||
     r.supported_sources.length>128||!r.supported_sources.every(x=>typeof x==='string'&&x.length<=80))return false;
+ // An independently reviewed fixed selected leg requires a retained archive
+ // for the session-local request; an omitted option snapshot is not a result.
+ const expectedArchive=!context&&review.cases.some(c=>c.enabled&&c.legs.some(l=>l.expiry==='selected'&&l.strike_mode==='fixed'));
+ if(expectedArchive!==(r.option_archive==='upstox_option'&&!r.premium_contract))return false;
  for(const [i,c] of r.cases.entries()){
   const expected=review.cases[i];
   if(typeof c.name!=='string'||c.name.length>100||c.enabled!==expected.enabled||c.trigger!==expected.trigger||
      !Array.isArray(c.entry_conditions)||c.entry_conditions.length>16||c.entry_conditions.some(x=>!x||typeof x.on!=='boolean')||
-     c.entry_conditions.filter(x=>x.on).length!==expected.entry_conditions||!Array.isArray(c.legs)||c.legs.length!==expected.legs.length)return false;
+     c.entry_conditions.filter(x=>x.on).length!==expected.entry_conditions||!Array.isArray(c.legs)||c.legs.length!==expected.legs.length||
+     c.legs.some((leg,j)=>!dockSetupSameLeg(leg,expected.legs[j])))return false;
  }
  for(const d of r.days)for(const c of d.cases){
-  if(c.state.length>100||('contract_evidence' in c&&(!Array.isArray(c.contract_evidence)||c.contract_evidence.length>r.cases[c.case_index].legs.length||
-     c.contract_evidence.some(x=>!x||typeof x.state!=='string'||x.state.length>100))))return false;
+  if(c.state.length>100||dockSetupLegEvidence(r,d,c,r.cases[c.case_index],review.cases[c.case_index].legs)===null)return false;
  }
  return true;
 }
@@ -79,21 +135,8 @@ function dockSavedSetupCaseWitness(r,day,index){
   if(definition.trigger==='time'?seen.size!==0:seen.size!==enabled.length)return null;
   previous=sample.closed_at;
  }
- const evidence=c.contract_evidence??[];
- if(!Array.isArray(evidence)||(evidence.length&&evidence.length!==definition.legs.length))return null;
- for(const leg of evidence){
-  if(!leg||typeof leg.state!=='string')return null;
-  if(leg.sample_closes!==undefined){
-   if(!Array.isArray(leg.sample_closes)||leg.sample_closes.length!==c.samples.length||leg.sample_closes.length>10||
-      !dockSavedSetupHash(leg.observation_sha256)||!dockSavedSetupHash(leg.series_id))return null;
-   let last='';
-   for(const close of leg.sample_closes){
-    if(!close||typeof close.close!=='string'||typeof close.closed_at!=='string'||close.closed_at<=last||
-       !c.samples.some(x=>x.closed_at===close.closed_at))return null;
-    last=close.closed_at;
-   }
-  }
- }
+ const evidence=dockSetupLegEvidence(r,d,c,definition);
+ if(evidence===null)return null;
  return {r,d,c,definition,evidence};
 }
 function dockSavedSetupInspect(host,witness){
