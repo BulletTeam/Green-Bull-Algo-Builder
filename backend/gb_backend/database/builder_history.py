@@ -446,7 +446,7 @@ def _saved_window(body,today):
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today,*,private_archive=None):
+def _automatic_history(pool,body,first,last,today,*,private_archive=None,typed_source=False):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
@@ -455,6 +455,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
 
+    if type(typed_source) is not bool or (typed_source and private_archive is not None):
+        raise ValueError("typed source is central saved Backtest only")
     if pool.service!="reader":raise ValueError("market reader required")
     scope=dict(body,spot_source=None,option_archive="upstox_option")
     days=[first+timedelta(days=i) for i in range((last-first).days+1)]
@@ -473,7 +475,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
         if (first,last)!=_saved_window(body,today):
             raise ValueError("historical scope does not match archive bounds")
         from ..strategy.backtest_partition_input import read_partitioned_saved_history
-        data,receipt=read_partitioned_saved_history(pool,body,today=today,partition_days=28)
+        data,receipt=read_partitioned_saved_history(pool,body,today=today,partition_days=28,
+            **({"typed_source":True} if typed_source else {}))
         if data is None:
             # Preserve the saved route's existing unavailable receipt contract.
             reason=receipt.pop("reason")
@@ -670,13 +673,15 @@ def engine_count(value,ambiguous=False):
     return float(value)
 
 
-def builder_input(data,engine,*,compressed_prices=False):
+def builder_input(data,engine,*,compressed_prices=False,typed_series=None):
     """Construct the existing Data object without a SQLite file or another engine.
 
     No global timeframe mutation. Caller uses the existing RUN_LOCK and normal
     engine timeframe handling for evaluation. No completeness/validity claims.
     The central saved path may opt into immutable compressed OHLC storage;
-    other callers keep the ordinary eager model mapping.
+    other callers keep the ordinary eager model mapping. An explicit
+    private typed source can transfer exact series without reconstructing
+    the canonical row list; ordinary callers still use raw data.
     """
     np=engine.np
     if not data["spot"]:raise ValueError("historical spot data unavailable")
@@ -689,22 +694,46 @@ def builder_input(data,engine,*,compressed_prices=False):
     D.opt,D.opt_liq,D.opt_contract_lot,D.strikes,D.exp_lot,D.exp_range={},{},{},{},{},{}
     D.expiries=[]
     grouped={}
-    for row in data["options"]:grouped.setdefault(row["series_id"],[]).append(row)
+    transfer=None
+    if typed_series is None:
+        for row in data["options"]:grouped.setdefault(row["series_id"],[]).append(row)
+    else:
+        from ..strategy.backtest_typed_series import TypedOptionSeriesSink
+        if (type(typed_series) is not TypedOptionSeriesSink or
+                data.get("_typed_series") is not typed_series or "options" in data):
+            raise ValueError("invalid internal typed option input")
+        descriptors=typed_series.descriptors()
+        actual=[(d.series_id,d.expiry,d.option_type,d.strike,d.lot_size) for d in descriptors]
+        expected=[(c["series_id"],c["expiry"],c["option_type"],c["strike"],c["lot_size"])
+                  for c in data["contracts"]]
+        if actual!=expected:raise ValueError("typed archive contract binding mismatch")
+        transfer=typed_series.consume_series()
     expiry_lots={}
     seen_keys=set()
     def price_series():
         for contract in data["contracts"]:
-            rows=grouped[contract["series_id"]]
             ex=engine.day_int(contract["expiry"])
             key=(ex,contract["option_type"],float(contract["strike"]))
             if key in seen_keys:raise ValueError("option strike precision collision")
             seen_keys.add(key)
-            times=np.array([int((datetime.fromtimestamp(r["ts"],IST)-WALL_EPOCH).total_seconds()//60)
-                            for r in rows],dtype="int64")
-            prices=(times,*(np.array([float(r[k]) for r in rows],dtype="float64")
-                                 for k in ("open","high","low","close")))
-            D.opt_liq[key]=(np.array([engine_count(r["volume"],r["volume_zero_ambiguous"]) for r in rows]),
-                            np.array([engine_count(r["oi"],r["oi_zero_ambiguous"]) for r in rows]),1)
+            if transfer is None:
+                rows=grouped[contract["series_id"]]
+                times=np.array([int((datetime.fromtimestamp(r["ts"],IST)-WALL_EPOCH).total_seconds()//60)
+                                for r in rows],dtype="int64")
+                prices=(times,*(np.array([float(r[k]) for r in rows],dtype="float64")
+                                     for k in ("open","high","low","close")))
+                D.opt_liq[key]=(np.array([engine_count(r["volume"],r["volume_zero_ambiguous"]) for r in rows]),
+                                np.array([engine_count(r["oi"],r["oi_zero_ambiguous"]) for r in rows]),1)
+            else:
+                item=next(transfer,None)
+                if item is None:raise ValueError("missing typed option series")
+                descriptor,parts=item
+                if (descriptor.series_id!=contract["series_id"] or
+                        descriptor.rows!=len(parts[0])):
+                    raise ValueError("typed archive series binding mismatch")
+                times=parts[0]
+                prices=parts[:5]
+                D.opt_liq[key]=(parts[5],parts[6],1)
             lot=contract["lot_size"]
             if lot is not None:D.opt_contract_lot[key]=lot
             expiry_lots.setdefault(ex,set()).add(lot)
@@ -712,11 +741,20 @@ def builder_input(data,engine,*,compressed_prices=False):
             if ex in D.exp_range:lo,hi=min(lo,D.exp_range[ex][0]),max(hi,D.exp_range[ex][1])
             D.exp_range[ex]=(lo,hi)
             yield key,prices
-    if compressed_prices:
-        from ..strategy.backtest_model_archive import CompressedOptionPrices
-        D.opt=CompressedOptionPrices(price_series())
-    else:
-        D.opt=dict(price_series())
+        if transfer is not None:
+            # Complete consumption is part of the private model proof.
+            # The sink does not publish a partial model after any failure.
+            sentinel=object()
+            if next(transfer,sentinel) is not sentinel:
+                raise ValueError("unexpected additional typed option series")
+    try:
+        if compressed_prices:
+            from ..strategy.backtest_model_archive import CompressedOptionPrices
+            D.opt=CompressedOptionPrices(price_series())
+        else:
+            D.opt=dict(price_series())
+    finally:
+        if transfer is not None:transfer.close()
     for ex,lots in expiry_lots.items():
         if len(lots)==1 and None not in lots:D.exp_lot[ex]=next(iter(lots))
     engine._spot_finish(D,lambda *args:None,view=True)
@@ -776,13 +814,14 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
 
 
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, report_when=None,
-                       compressed_prices=False):
+                       compressed_prices=False, typed_source=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
     starts trading, modifies settings or substitutes missing lot sizes.
     Compressed prices are an internal central-only opt-in; the ordinary
     saved strategy route stays eager until bounded source input is ready.
+    Typed partition input is also an internal central-only opt-in.
     """
     import json
     from copy import deepcopy
@@ -792,6 +831,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
     if type(compressed_prices) is not bool or (compressed_prices and (not auto or private_archive is not None)):
         raise ValueError("compressed price model is central saved Backtest only")
+    if type(typed_source) is not bool or (typed_source and (not auto or private_archive is not None)):
+        raise ValueError("typed source is central saved Backtest only")
     if auto:
         first,last=_saved_window(scope,today)
         validated=scope
@@ -814,7 +855,9 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                 raise ValueError("requested history outside saved strategy date bounds")
 
     if auto:
-        data,receipt=_automatic_history(pool,validated,first,last,today,**({"private_archive":private_archive} if private_archive else {}))
+        archive_kwargs={"private_archive":private_archive} if private_archive else {}
+        if typed_source:archive_kwargs["typed_source"]=True
+        data,receipt=_automatic_history(pool,validated,first,last,today,**archive_kwargs)
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
     if builder not in sys.path:sys.path.insert(0,builder)
@@ -836,12 +879,22 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
             if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
                 raise ValueError("enabled conditional case has no entry conditions")
         if auto:
-            D=(builder_input(data,engine,compressed_prices=True) if compressed_prices
-               else builder_input(data,engine))
+            if typed_source:
+                typed_series=data["_typed_series"]
+                # Save exact reviewed per-series dates before consuming the
+                # private typed frames and releasing their descriptors.
+                by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
+                expiry_dates={(by_id[d.series_id],day) for d in typed_series.descriptors()
+                              for day in d.trade_days}
+                D=builder_input(data,engine,compressed_prices=compressed_prices,typed_series=typed_series)
+                del typed_series
+            else:
+                D=(builder_input(data,engine,compressed_prices=True) if compressed_prices
+                   else builder_input(data,engine))
+                by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
+                expiry_dates={(by_id[r["series_id"]],r["trade_day"]) for r in data["options"]}
             from bisect import bisect_left
             expiries=D.expiries
-            by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
-            expiry_dates={(by_id[r["series_id"]],r["trade_day"]) for r in data["options"]}
             settings=normalized["general"];expiry_gaps=[]
             for day in receipt["reviewed_open_dates"]:
                 d=engine.day_int(day)
