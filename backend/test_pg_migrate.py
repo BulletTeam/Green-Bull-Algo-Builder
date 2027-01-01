@@ -46,6 +46,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_108').down_revision, 'core_107')
         self.assertEqual(revisions.get_revision('core_109').down_revision, 'core_108')
         self.assertEqual(revisions.get_revision('core_110').down_revision, 'core_109')
+        self.assertEqual(revisions.get_revision('core_111').down_revision, 'core_110')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -63,7 +64,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_110', 'market': 'market_014'})
+        self.assertEqual(HEADS, {'core': 'core_111', 'market': 'market_014'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -225,6 +226,27 @@ class Tests(unittest.TestCase):
         self.assertNotIn('UPDATE gb_private.completed_backtest_reports',sql)
         self.assertNotIn('DISABLE ROW LEVEL SECURITY',sql)
         self.assertIn("SET version_num='core_110'",sql)
+
+    def test_long_backtest_job_migration_default_disabled_and_lease_fence(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_110:core_111',sql=True)
+        sql=output.getvalue()
+        self.assertIn('INSERT INTO gb_private.long_backtest_job_policy VALUES(true,false,0,0,0,0,0,0,0,0,0,0,0)',sql)
+        for table in ('long_backtest_jobs','long_backtest_job_sources'):
+            self.assertIn('CREATE TABLE gb_private.'+table,sql)
+            self.assertIn('ALTER TABLE gb_private.'+table+' FORCE ROW LEVEL SECURITY',sql)
+            self.assertIn('GRANT SELECT,INSERT ON gb_private.'+table+' TO gb_core_runtime',sql)
+            self.assertNotIn('GRANT UPDATE ON gb_private.'+table,sql)
+            self.assertNotIn('GRANT DELETE ON gb_private.'+table,sql)
+        self.assertIn('last_day-first_day BETWEEN 0 AND 731',sql)
+        self.assertIn('FOR UPDATE SKIP LOCKED',sql)
+        self.assertIn('lease_until<=clock_timestamp()',sql)
+        self.assertIn('CREATE TRIGGER cbr_long_backtest_guard BEFORE INSERT ON gb_private.completed_backtest_reports',sql)
+        self.assertIn('CREATE TRIGGER cbr_long_backtest_success AFTER INSERT ON gb_private.completed_backtest_reports',sql)
+        self.assertIn('a.source_hash=bound.source_hash',sql)
+        self.assertNotIn('DELETE FROM gb_private.long_backtest_',sql)
+        self.assertNotIn('CREATE TABLE gb_market.',sql)
+        self.assertIn("SET version_num='core_111'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()

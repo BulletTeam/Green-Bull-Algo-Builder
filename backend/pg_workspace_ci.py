@@ -562,6 +562,8 @@ def exercise_workspace(pools,directory,quota_admin,quota_race_pool):
         exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
         from test_paged_backtest_quota_pg import exercise_paged_quota
         exercise_paged_quota(auth,a,b,quota_admin,quota_race_pool)
+        from test_long_backtest_jobs_pg import exercise_long_backtest_jobs
+        exercise_long_backtest_jobs(auth,a,b,quota_admin,quota_race_pool)
         from test_completed_backtest_pg import exercise_completed_backtest
         exercise_completed_backtest(auth,pools["reader"],post,a,b,client)
         from test_paged_backtest_pg import exercise_paged_backtest
