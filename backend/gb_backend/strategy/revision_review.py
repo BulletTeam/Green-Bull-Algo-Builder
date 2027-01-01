@@ -8,6 +8,7 @@ import math
 from copy import deepcopy
 from pathlib import Path
 from .pg_strategy_library import export_owned
+from .setup_evidence import slot_definition
 from desk_auth import Denied
 
 def owned_revision(c,owner,strategy_id,revision):
@@ -79,6 +80,7 @@ def review(c,owner,strategy_id,revision):
                               exit_conditions=sum(bool(x["on"]) for x in case["exit"]),
                               dynamic_adjustment=case["basket"]["adjust"],reentry=case["basket"]["reentry"],
                               entry_rule_review=_condition_summary(case["entry"]),
+                              entry_research_conditions=[slot_definition(row) for row in case["entry"]],
                               exit_rule_review=_condition_summary(case["exit"]),
                               entry_time=case["entry_time"],time_stop=case["time_stop"],
                               basket_risk=deepcopy(case["basket"])))
