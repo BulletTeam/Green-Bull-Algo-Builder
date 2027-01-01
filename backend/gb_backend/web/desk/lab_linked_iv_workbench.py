@@ -121,6 +121,7 @@ function dockLinkedModelIvWorkbench(host,l){
    const spec=dockLinkedIvSpec(packet,id,l,col.value,Number(first.value),Number(last.value)),
     result=await dockLinkedIvProject(spec,packet,inputSHA,report_id=>api('/api/workspace/research/read',{report_id}),current);
    if(!result||!current())return;dockLinkedIvRender(out,result);
+   dockTypedCalcView(out,result,result.evidence_sha256,current);
    status.textContent=result.known_count+' exact linked model-IV values · '+result.unavailable_count+' unavailable · no Sheet or source edits.';
   }catch(e){if(active())status.textContent=e.message;}finally{busy=false;if(box.isConnected&&!retired)capture.disabled=false;}
  });

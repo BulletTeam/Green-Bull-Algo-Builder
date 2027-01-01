@@ -603,16 +603,36 @@ function savedBacktestPanel(s,row,crossSession=null){
  showHistory.type='button';history.append(showHistory);
  const historyList=node('div','');history.append(historyList,pinStatus,clearPin);
  if(crossSession)history.append(crossStatus,clearCross);
- showHistory.onclick=async()=>{
-  checkPin();const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
-  try{
-   const result=await api('/api/workspace/backtest/reports',identity);
-   if(gen!==epoch||seq!==historySeq||!attached())return;
-   historyList.replaceChildren();
-   if(!Array.isArray(result.items))throw Error('Invalid report list');
-   if(!result.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
-   for(const item of result.items){
-    const open=node('button',item.created_at+' · Net ₹'+(item.stats?.net??'Unavailable')+' · '+item.run_id);open.type='button';
+ const historyFilters=node('details','');historyFilters.hidden=true;historyFilters.append(node('summary','Filter loaded completed reports'));
+ const historyInput=(text,type)=>{
+  const wrap=node('label',text),entry=node('input','');entry.type=type;entry.setAttribute('aria-label',text);wrap.append(entry);historyFilters.append(wrap);return entry;
+ };
+ const historyFrom=historyInput('Recorded window from','date'),historyTo=historyInput('Recorded window through','date'),
+       historyDays=historyInput('Observed sessions (exact)','number'),historyRun=historyInput('Run ID contains (literal)','search');
+ historyDays.min='0';historyDays.step='1';historyDays.inputMode='numeric';historyRun.maxLength=128;
+ const historyFilterStatus=node('p','');historyFilterStatus.setAttribute('role','status');
+ const clearHistoryFilters=node('button','Clear loaded history filters');clearHistoryFilters.type='button';
+ historyFilters.append(clearHistoryFilters,historyFilterStatus);history.append(historyFilters);
+ let loadedHistory=null;
+ const paintHistory=()=>{
+  if(!loadedHistory||!attached()||loadedHistory.epoch!==epoch||loadedHistory.seq!==historySeq)return;
+  historyList.replaceChildren();
+  const f=historyFrom.value,t=historyTo.value,count=historyDays.value,q=historyRun.value;
+  const invalid=[historyFrom,historyTo,historyDays,historyRun].some(x=>!x.validity.valid)||
+    f&&!isoArchiveDay(f)||t&&!isoArchiveDay(t)||f&&t&&f>t||
+    count!==''&&(!/^\d+$/.test(count)||!Number.isSafeInteger(Number(count)))||q.length>128;
+  if(invalid){historyFilterStatus.textContent='Choose valid history filters; no reports selected.';return;}
+  const filtered=f||t||count!==''||q;
+  const visible=loadedHistory.items.filter(item=>
+   (!(f||t)||item.from!==null&&item.to!==null&&(!f||item.to>=f)&&(!t||item.from<=t))&&
+   (count===''||item.days!==null&&item.days===Number(count))&&(!q||item.run_id.includes(q)));
+  historyFilterStatus.textContent='Showing '+visible.length+' of '+loadedHistory.items.length+' loaded completed reports. Recorded date filters match overlapping windows; unknown filtered fields are excluded. No archive coverage inferred.';
+  if(!loadedHistory.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
+  else if(filtered&&!visible.length)historyList.append(node('p','No loaded completed reports match these filters.'));
+  for(const item of visible){
+    const open=node('button',item.created_at+' · Net ₹'+(item.net??'Unavailable')+' · '+item.run_id);open.type='button';
+    const metadata=node('p','Recorded window '+(item.from!==null?item.from+' → '+item.to:'Unavailable')+
+      ' · Observed sessions '+(item.days??'Unavailable'));
     open.onclick=async()=>{
      if(!attached()||!historyList.contains(open)||open.disabled)return;
      clearResult();const g=epoch,request=reportSeq;open.disabled=true;
@@ -626,10 +646,34 @@ function savedBacktestPanel(s,row,crossSession=null){
      }catch(e){if(current()){clearResult();output.textContent='Saved report unavailable: '+e.message;}}
      finally{open.disabled=false;}
     };
-    historyList.append(open);
-   }
-   if(result.truncated)historyList.append(node('p','Showing latest 100 results.'));
-  }catch(e){if(gen===epoch&&seq===historySeq&&attached())historyList.textContent=e.message;}
+    historyList.append(open,metadata);
+  }
+  if(loadedHistory.truncated)historyList.append(node('p','Showing latest 100 results.'));
+ };
+ for(const input of [historyFrom,historyTo,historyDays,historyRun])input.oninput=paintHistory;
+ clearHistoryFilters.onclick=()=>{
+  if(!loadedHistory||!attached())return;
+  for(const input of [historyFrom,historyTo,historyDays,historyRun])input.value='';
+  paintHistory();
+ };
+ showHistory.onclick=async()=>{
+  if(!attached())return;
+  checkPin();const gen=epoch,seq=++historySeq;loadedHistory=null;historyFilters.hidden=true;historyList.replaceChildren(node('p','Reading saved reports…'));
+  try{
+   const result=await api('/api/workspace/backtest/reports',identity);
+   if(gen!==epoch||seq!==historySeq||!attached())return;
+   if(!Array.isArray(result.items)||result.items.length>100)throw Error('Invalid report list');
+   const seen=new Set(),items=result.items.map(item=>{
+    if(!item||typeof item.run_id!=='string'||!item.run_id||seen.has(item.run_id))throw Error('Invalid report list');
+    seen.add(item.run_id);
+    const meta=item.meta,windowOK=isoArchiveDay(meta?.from)&&isoArchiveDay(meta?.to)&&meta.from<=meta.to;
+    return Object.freeze({run_id:item.run_id,created_at:typeof item.created_at==='string'?item.created_at:'Unavailable',
+     net:typeof item.stats?.net==='number'&&Number.isFinite(item.stats.net)?item.stats.net:null,
+     from:windowOK?meta.from:null,to:windowOK?meta.to:null,
+     days:Number.isSafeInteger(meta?.days)&&meta.days>=0?meta.days:null});
+   });
+   loadedHistory={epoch:gen,seq,items,truncated:result.truncated===true};historyFilters.hidden=false;paintHistory();
+  }catch(e){if(gen===epoch&&seq===historySeq&&attached()){loadedHistory=null;historyFilters.hidden=true;historyList.textContent=e.message;}}
  };
  async function check(){
   const planned=selected(),key=JSON.stringify(planned);

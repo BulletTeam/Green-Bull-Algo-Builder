@@ -1,4 +1,5 @@
 """Read-only grouped pivot of a captured exact typed Sheet series."""
+from .lab_typed_calculated_columns import JS as CALCULATED_COLUMNS_JS
 JS=r"""
 const dockTypedPivotViews=new Set();
 function dockTypedPivotInvalidateAll(){
@@ -140,5 +141,6 @@ function dockTypedSeriesPivot(host,p,digest,capturedCurrent){
  box.append(aLabel,bLabel,groupLabel,metricLabel,button,status,out);host.append(box);
  for(const view of dockTypedPivotViews)if(!view.box.isConnected)dockTypedPivotViews.delete(view);
  dockTypedPivotViews.add({box,clear});
+ dockTypedCalcView(host,p,digest,capturedCurrent);
 }
-"""
+""" + CALCULATED_COLUMNS_JS
