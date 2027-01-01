@@ -1,7 +1,7 @@
 """Disposable PostgreSQL accounting and concurrency proof for paged reports."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-from threading import Barrier
+from threading import Barrier,Lock
 from uuid import UUID,uuid4
 import json
 import random
@@ -22,7 +22,7 @@ def _sqlstate(exc):
     return getattr(exc.orig,"sqlstate",getattr(exc.orig,"pgcode",None))
 
 
-def exercise_paged_quota(auth,alice,bob,admin):
+def exercise_paged_quota(auth,alice,bob,admin,race_pool):
     owner=UUID(alice.get("/api/auth/me").json()["uid"])
     stranger=UUID(bob.get("/api/auth/me").json()["uid"])
     settings=dict(general={"tf":1},ind={},cases=[])
@@ -47,10 +47,16 @@ def exercise_paged_quota(auth,alice,bob,admin):
             return tuple(c.execute(text("""SELECT reserved_bytes,charged_bytes,pages,pending,admitted
                 FROM gb_private.backtest_paged_attempt_usage
                 WHERE owner_id=:u AND run_id=:r AND attempt_id=:a"""),dict(u=uid,r=rid,a=aid)).one())
+    race_pids=set()
+    race_lock=Lock()
     def insert_attempt(uid,scope,rid,aid,barrier=None):
-        with auth.workspaces.workspace(uid) as c:
+        pool=auth.workspaces if barrier is None else race_pool
+        with pool.workspace(uid) as c:
             c.execute(text("SELECT set_config('gb.backtest_attempt_id',:a,true)"),dict(a=str(aid)))
-            if barrier is not None:barrier.wait(timeout=10)
+            if barrier is not None:
+                pid=c.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                with race_lock:race_pids.add(pid)
+                barrier.wait(timeout=10)
             c.execute(text("""INSERT INTO gb_private.backtest_paged_attempts
                 (owner_id,run_id,attempt_id,strategy_id,revision_hash,request_hash,input_snapshot,source_hash)
                 VALUES(:u,:r,:a,:s,:h,:d,CAST(:i AS jsonb),:source)"""),
@@ -102,6 +108,7 @@ def exercise_paged_quota(auth,alice,bob,admin):
             return None
     with ThreadPoolExecutor(max_workers=2) as pool:
         won=[v for v in pool.map(contender,ids) if v is not None]
+    assert len(race_pids)==2, race_pids
     assert len(won)==1 and totals()==(MIB,1)
     rid,aid=won[0]
     expect_quota(lambda:new_attempt(stranger,other))

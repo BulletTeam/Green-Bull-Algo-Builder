@@ -1873,9 +1873,13 @@ def main():
         from pg_workspace_ci import exercise_workspace
         quota_admin=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,
             host="127.0.0.1",port=port,database="gb_core"),hide_parameters=True)
+        # Normal fixture services stay pool_size=1. The quota race needs
+        # two simultaneous real workspace-role sessions, solely in this test.
+        quota_race_pool=RuntimePool("workspace",pw["workspace"],port=port,pool_size=2)
         try:
-            exercise_workspace(pools,directory,quota_admin)
+            exercise_workspace(pools,directory,quota_admin,quota_race_pool)
         finally:
+            quota_race_pool.dispose()
             quota_admin.dispose()
         from pg_daily_portfolio_ci import exercise_daily_portfolio
         exercise_daily_portfolio(pools)
