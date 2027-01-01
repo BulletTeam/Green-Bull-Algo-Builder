@@ -195,7 +195,7 @@ def _quota_errors(fn):
 @_quota_errors
 def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade, *,
                  binding, recheck_binding, max_archive_bytes, max_charts,
-                 max_legs_per_trade, max_trades, publication_guard=None):
+                 max_legs_per_trade, max_trades, publication_guard=None,bounded_policy=None):
     """Stage, freeze, verify and atomically select one complete private attempt.
 
     transaction: zero-argument context factory for a fresh authenticated
@@ -203,6 +203,9 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
     (including source/receipt/run scope) in the final short transaction.
     publication_guard is an optional trusted context factory entered only after
     frozen verification, before the final core transaction (market lock first).
+    A trusted bounded_policy opts into the existing trade-free summary read
+    after sealing, and exact report/summary budgets. Legacy callers still
+    receive the original fully reconstructed report.
     Limits are mandatory internal budgets, not changes to the legacy API.
     On interruption there is deliberately no runtime DELETE; unselected
     attempts are unobservable through completed-report readers.
@@ -210,6 +213,20 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
     if (not callable(transaction) or not callable(recheck_binding) or not callable(render_trade)
             or (publication_guard is not None and not callable(publication_guard))):
         raise ValueError("invalid paged Backtest transaction or renderer")
+    if bounded_policy is not None:
+        from .backtest_long_saved_policy import LongSavedBacktestPolicy
+        if (type(bounded_policy) is not LongSavedBacktestPolicy or publication_guard is None or
+                bounded_policy.page_limits()!=dict(max_archive_bytes=max_archive_bytes,max_charts=max_charts,
+                    max_legs_per_trade=max_legs_per_trade,max_trades=max_trades)):
+            raise ValueError("invalid bounded long Backtest retention policy")
+        bounded_policy.validate_report(result)
+
+    def response(c,row,rid):
+        if bounded_policy is not None:
+            from .pg_backtest_result_views import read_result_summary
+            return read_result_summary(c,owner,rid)
+        return reports._response(row,rid,c=c,owner=owner)
+
     rid = reports.parse_run_id(run_id) if isinstance(run_id, str) else run_id
     if type(rid) is not UUID or not revision_hash_valid(digest):
         raise Denied("invalid_backtest_run")
@@ -226,7 +243,7 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
     with transaction() as c:
         existing = _winner(c, owner, rid, digest, sid, revision, source_hash)
         if existing is not None:
-            return reports._response(existing, rid, c=c, owner=owner)
+            return response(c,existing,rid)
         lock_active_revision(c, owner, sid, revision, instrument=saved["instrument"])
         _q(c, """INSERT INTO gb_private.backtest_paged_attempts
            (owner_id,run_id,attempt_id,strategy_id,revision_hash,request_hash,input_snapshot,source_hash)
@@ -241,7 +258,9 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
         # No privileged deletion. The immutable attempt is unpublished.
         pass
 
-    staged = trades.stage_trade_result(result, stage("trade"), discard, max_trades=max_trades)
+    report_limits={} if bounded_policy is None else dict(max_report_bytes=bounded_policy.max_report_bytes,
+                                                         max_summary_bytes=bounded_policy.max_summary_bytes)
+    staged = trades.stage_trade_result(result, stage("trade"), discard, max_trades=max_trades, **report_limits)
     manifest = charts.stage_chart_pages(result, render_trade, stage("chart"), discard,
                max_archive_bytes=max_archive_bytes, max_charts=max_charts,
                max_legs_per_trade=max_legs_per_trade)
@@ -300,7 +319,7 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
         winner = _winner(c, owner, rid, digest, sid, revision, source_hash)
         if winner is None:
             raise Denied("backtest_persistence_unavailable")
-        return reports._response(winner, rid, c=c, owner=owner)
+        return response(c,winner,rid)
 
 
 def _paged(c, owner, run_id, row=None):

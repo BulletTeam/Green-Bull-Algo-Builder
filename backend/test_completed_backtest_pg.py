@@ -263,7 +263,8 @@ def exercise_core_100_upgrade(engine):
                 dict(u=owner,r=abandoned_run,a=abandoned_attempt,s=UUID(saved["strategy_id"]),
                   h=saved["snapshot_hash"],d="a"*64,i=json.dumps(settings),source="b"*64))
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_110"
+            command.upgrade(config_for("core",connection=c),"core_110")
+            assert MigrationContext.configure(c).get_current_revision()=="core_110"
             selected_usage=c.execute(text("""SELECT reserved_bytes,charged_bytes,pages,pending,admitted
                 FROM gb_private.backtest_paged_attempt_usage WHERE attempt_id=:a"""),
                 dict(a=selected_attempt)).one()
@@ -287,6 +288,20 @@ def exercise_core_100_upgrade(engine):
             assert read_owned(c,owner,str(run))["result"]==legacy_report["result"]
             assert c.execute(text("""SELECT count(*) FROM gb_private.backtest_paged_attempts
                 WHERE run_id=:r"""),dict(r=abandoned_run)).scalar_one()==0
+            # Independent new job registry must not invent jobs from old
+            # completed reports or change their owner-private readback.
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_111"
+            assert tuple(c.execute(text("""SELECT enabled,used_jobs,used_bytes,used_pending
+                FROM gb_private.long_backtest_job_policy""")).one())==(False,0,0,0)
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            assert c.execute(text("SELECT count(*) FROM gb_private.long_backtest_jobs")).scalar_one()==0
+            assert c.execute(text("SELECT count(*) FROM gb_private.long_backtest_job_sources")).scalar_one()==0
+            assert read_owned(c,owner,str(selected))==retained
+            assert read_chart(c,owner,str(selected),0,0)=={"fixture":True}
+            assert read_owned(c,owner,str(run))["result"]==legacy_report["result"]
+            print("CORE110 TO 111 UPGRADE PASS: existing reports unchanged, no invented long jobs or sources, default disabled",flush=True)
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(stranger)))
             assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports")).scalar_one()==0
             assert drawing_refs(c,stranger)==[]
