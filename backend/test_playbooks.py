@@ -179,6 +179,132 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(out["outcome"], "escalated")
         self.assertIn("reconciliation_failed", out["failed"])
 
+    def test_ambiguous_action_never_retries_or_rolls_back_and_fences_same_target(self):
+        for name in pb.APPROVED:
+            with self.subTest(playbook=name):
+                calls, sleeps = [], []
+                r = pb.PlaybookRunner(clock=self.clock, sleep=sleeps.append)
+                def action(target, context):
+                    calls.append(("action", target))
+                    context["effect"] = target
+                    if target == "ambiguous":
+                        raise TimeoutError("private action receipt")
+                r.register(pb.Playbook(name, action,
+                    health=lambda target, context: calls.append(("health", target)) or True,
+                    rollback=lambda target, context: calls.append(("rollback", target)),
+                    retry_budget=3, breaker_failures=1, breaker_cooldown=10))
+                context = ctx()
+                out = r.run(name, "ambiguous", context)
+                self.assertEqual((out["outcome"], out["attempts"], out["phase"]),
+                                 ("escalated", 1, "action"))
+                self.assertIs(out["reconciliation_required"], True)
+                self.assertEqual(out["failed"], ["action_raised", "TimeoutError"])
+                self.assertEqual(context["effect"], "ambiguous")
+                self.assertEqual(calls, [("action", "ambiguous")])
+                self.assertEqual(sleeps, [])
+                self.assertEqual(r._fail[name], 1)
+                self.assertEqual(pb.to_admin_notice(r.audit[-1])["severity"], "critical")
+                self.assertNotIn("private action receipt", repr(out) + repr(r.audit))
+                self.assertEqual(r.run(name, "ambiguous", ctx())["outcome"], "circuit_open")
+                self.clock.t += 11
+                r.set_disabled(name, True, "fixture-owner")
+                self.assertEqual(r.run(name, "ambiguous", ctx())["outcome"], "disabled")
+                r.set_disabled(name, False, "fixture-owner")
+                out = r.run(name, "ambiguous", ctx())
+                self.assertEqual((out["outcome"], out["attempts"], out["failed"]),
+                                 ("escalated", 0, ["previous_outcome_unresolved"]))
+                self.assertEqual(calls, [("action", "ambiguous")])
+                self.assertEqual(r.run(name, "independent", ctx())["outcome"], "recovered")
+                self.assertEqual(r.run(name, "ambiguous", ctx())["attempts"], 0)
+                self.assertEqual(calls, [("action", "ambiguous"),
+                                         ("action", "independent"), ("health", "independent")])
+
+    def test_postcheck_exception_does_not_repeat_or_compensate_completed_action(self):
+        for probe in ("health", "reconcile"):
+            with self.subTest(probe=probe):
+                calls, sleeps = [], []
+                r = pb.PlaybookRunner(clock=self.clock, sleep=sleeps.append)
+                def action(*_):
+                    calls.append("action")
+                def health(*_):
+                    calls.append("health")
+                    if probe == "health":
+                        raise OSError("private health")
+                    return True
+                def reconcile(*_):
+                    calls.append("reconcile")
+                    raise OSError("private reconciliation")
+                r.register(pb.Playbook("recover_checkpoint", action, health=health,
+                    reconcile=reconcile, rollback=lambda *_: calls.append("rollback"),
+                    retry_budget=3))
+                out = r.run("recover_checkpoint", "run", ctx())
+                self.assertEqual((out["outcome"], out["attempts"], out["phase"]),
+                                 ("escalated", 1, "post"))
+                self.assertEqual(out["failed"], ["post_raised", "OSError"])
+                self.assertIs(out["reconciliation_required"], True)
+                expected = ["action", "health"] + (["reconcile"] if probe == "reconcile" else [])
+                self.assertEqual(calls, expected)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(r.run("recover_checkpoint", "run", ctx())["attempts"], 0)
+                self.assertEqual(calls, expected)
+                self.assertNotIn("private", repr(out) + repr(r.audit))
+
+    def test_rollback_exception_fences_future_action_even_after_other_target_recovers(self):
+        calls = []
+        def action(target, context):
+            calls.append(("action", target))
+        def rollback(target, context):
+            calls.append(("rollback", target))
+            raise TimeoutError("private rollback")
+        self.r.register(pb.Playbook("invalidate_cache", action,
+            health=lambda target, context: target != "ambiguous",
+            rollback=rollback, retry_budget=3))
+        out = self.r.run("invalidate_cache", "ambiguous", ctx())
+        self.assertEqual((out["outcome"], out["attempts"], out["phase"]),
+                         ("escalated", 1, "rollback"))
+        self.assertEqual(out["failed"], ["rollback_raised", "TimeoutError"])
+        self.assertIs(out["reconciliation_required"], True)
+        self.assertEqual(calls, [("action", "ambiguous"), ("rollback", "ambiguous")])
+        self.assertEqual(self.r.run("invalidate_cache", "independent", ctx())["outcome"], "recovered")
+        self.assertEqual(self.r.run("invalidate_cache", "ambiguous", ctx())["attempts"], 0)
+        self.assertEqual(calls, [("action", "ambiguous"), ("rollback", "ambiguous"),
+                                 ("action", "independent")])
+
+    def test_uncertainty_capacity_never_evicts_unresolved_target(self):
+        from unittest.mock import patch
+        calls = []
+        def action(target, context):
+            calls.append(target)
+            raise RuntimeError("unknown receipt")
+        self.r.register(pb.Playbook("reconnect_feed", action, health=lambda *_: True,
+                                    breaker_failures=10))
+        self.r.register(book("invalidate_cache"))
+        with patch.object(pb, "MAX_UNRESOLVED", 1):
+            for target in ("first", "second"):
+                self.assertEqual(self.r.run("reconnect_feed", target, ctx())["attempts"], 1)
+            for target in ("first", "second", "third"):
+                self.assertEqual(self.r.run("reconnect_feed", target, ctx())["attempts"], 0)
+        self.assertEqual(calls, ["first", "second"])
+        self.assertEqual(self.r.run("invalidate_cache", "independent", ctx())["outcome"], "recovered")
+
+    def test_uncertainty_overflow_fences_inflight_retry_or_compensation(self):
+        from unittest.mock import patch
+        calls = []
+        def action(target, context):
+            calls.append(("action", target))
+            if target == "inner":
+                raise TimeoutError("unknown receipt")
+            self.assertEqual(self.r.run("reconnect_feed", "inner", ctx())["attempts"], 1)
+        self.r.register(pb.Playbook("reconnect_feed", action, health=lambda *_: False,
+            rollback=lambda target, context: calls.append(("rollback", target)),
+            retry_budget=2))
+        with patch.object(pb, "MAX_UNRESOLVED", 0):
+            out = self.r.run("reconnect_feed", "outer", ctx())
+        self.assertEqual((out["outcome"], out["attempts"], out["phase"]),
+                         ("escalated", 1, "rollback_pre"))
+        self.assertIs(out["reconciliation_required"], True)
+        self.assertEqual(calls, [("action", "outer"), ("action", "inner")])
+
     def test_circuit_breaker_opens_then_closes_after_cooldown(self):
         calls = []
         self.r.register(book(calls=calls, healthy=False, retry_budget=0,
