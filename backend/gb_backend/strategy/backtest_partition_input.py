@@ -62,7 +62,7 @@ def _expected_minutes(days):
 
 
 def read_partitioned_saved_history(pool, body, *, today=None,
-                                   partition_days=history.MAX_DAYS):
+                                   partition_days=history.MAX_DAYS, typed_source=False):
     """Assemble exact reviewed archive observations under ONE repeatable snapshot.
 
     Use the existing calendar/spot/option reader and canonical receipt. Every
@@ -74,10 +74,15 @@ def read_partitioned_saved_history(pool, body, *, today=None,
     option reader; excess data fails closed, pending a bounded lazy-contract
     engine and paginated report implementation. No provider request, local
     archive, private archive or production DB mutation is performed here.
+    Typed source is an internal central saved-model opt-in, not a new limit
+    or default. The exact receipt remains the same; no full option list is
+    retained in the internal typed result.
     """
     from gb_backend.database.market_inspector import calendar_rows, INDEX_SEGMENTS
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 
+    if type(typed_source) is not bool:
+        raise ValueError("invalid internal typed source scope")
     today = today or datetime.now(IST).date()
     windows = plan_history_windows(body, today, partition_days=partition_days)
     if pool is None or pool.service != "reader":
@@ -175,6 +180,19 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         contracts_by_id, key_ids = {}, {}
         options, excluded, raw_option_rows = [], {}, 0
         missing_options = set()
+        retained_ids = set()
+        sink = None
+        if typed_source:
+            from gb_backend.strategy.backtest_typed_series import TypedOptionSeriesSink
+            # Separate payload budgets within the unchanged aggregate row/
+            # contract limits. These are internal scratch bytes, not a new
+            # historical admission cap or a total process-memory claim.
+            sink = TypedOptionSeriesSink(
+                windows, reviewed, max_rows=history.MAX_OPTION_ROWS,
+                max_series=history.MAX_CONTRACTS,
+                max_source_payload_bytes=history.MAX_OPTION_ROWS * 1024,
+                max_typed_payload_bytes=history.MAX_OPTION_ROWS * 128,
+                max_series_rows=history.MAX_OPTION_ROWS)
 
         def invalid_options(reason):
             gaps.extend(dict(date=day.isoformat(), reason="unsupported_archived_option_evidence")
@@ -183,6 +201,11 @@ def read_partitioned_saved_history(pool, body, *, today=None,
 
         for a, b, days in partitions:
             if not days:
+                try:
+                    if sink is not None:
+                        sink.append_partition(a, b, (), series_ids=())
+                except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
+                    return invalid_options("history_unavailable")
                 continue
             part_excluded = {}
             try:
@@ -233,11 +256,23 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                         raise ValueError("unsupported exact archived option observation")
                     seen.add(pair)
                     present.add(day)
+                    if typed_source:
+                        retained_ids.add(identity)
                     previous = pair
                 missing_options.update(days - present)
-                options.extend(part)
+                if typed_source:
+                    if missing_options:
+                        # Keep the existing full-window missing-day and
+                        # later validation/aggregate-cap precedence. No
+                        # partial typed source can be sealed after a gap.
+                        sink = None
+                    elif sink is not None:
+                        sink.append_partition(a, b, part, series_ids=part_ids,
+                                              excluded=part_excluded)
+                else:
+                    options.extend(part)
                 # Drop the now-redundant transport list and validation set.
-                # The accumulation below owns its row references.
+                # Only the ordinary reader owns accumulated row references.
                 del part, seen
                 excluded.update(part_excluded)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
@@ -248,20 +283,51 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                         for day in sorted(missing_options))
             return unavailable("history_unavailable")
 
-        retained = {r["series_id"] for r in options}
+        retained = retained_ids if typed_source else {r["series_id"] for r in options}
         contracts = sorted((r for identity, r in contracts_by_id.items() if identity in retained),
                            key=lambda r: (r["expiry"], r["option_type"],
                                           Decimal(r["strike"]), r["series_id"]))
-        # SQL monolithic order is by series then timestamp/revision, not by
-        # date partition. Canonicalize once so the whole-scope digest is
-        # independent of partition layout. No changes to the input price math.
-        options.sort(key=lambda r: (r["series_id"], r["ts"], r["revision_epoch"]))
-        data, receipt = history._dataset_receipt(
-            scope, spot, contracts, options, consume_rows=True, calendar_verified=True,
-            source_policy="one_complete_spot_archive",
+        coverage = dict(calendar_verified=True, source_policy="one_complete_spot_archive",
             reviewed_open_dates=sorted(d.isoformat() for d in reviewed),
             calendar_evidence=witness, reviewed_spot_minutes=len(spot),
             excluded_outside_reviewed_session=excluded,
             **({"excluded_spot_outside_reviewed_session": spot_excluded} if spot_excluded else {}),
             gaps=[])
+        if typed_source:
+            try:
+                if sink is None:
+                    raise ValueError("incomplete typed archive")
+                spot_unknown = sum(row["volume"] is None for row in spot)
+                # The central spot list is our own accumulation. Preserve
+                # external raw row objects, replacing only our references.
+                for i,row in enumerate(spot):
+                    spot[i] = history._canonical_row(row)
+                data = dict(scope=scope, spot=spot, contracts=contracts)
+                sink.seal(dict(data, coverage=coverage))
+                evidence = sink.evidence()
+                if (evidence["raw_option_rows"] != raw_option_rows or
+                        set(evidence["retained_series"]) != retained):
+                    raise ValueError("typed archive evidence mismatch")
+                # Exactly the existing public receipt fields. Internal
+                # backing sizes and typed-source object never enter it.
+                receipt = dict(scope=scope, spot_rows=len(spot),
+                    option_contracts=len(contracts), option_rows=evidence["option_rows"],
+                    state="stored_history", dataset_sha256=evidence["dataset_sha256"],
+                    spot_volume_unknown=spot_unknown,
+                    **{key:evidence[key] for key in (
+                        "option_volume_unknown","option_oi_unknown",
+                        "option_volume_precision_limited","option_oi_precision_limited")},
+                    live=False, execution_eligible=False,
+                    coverage_verified=False, calendar_verified=False)
+                receipt.update(coverage)
+                data["_typed_series"] = sink
+            except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
+                return invalid_options("history_unavailable")
+        else:
+            # SQL monolithic order is by series then timestamp/revision, not by
+            # date partition. Canonicalize once so the whole-scope digest is
+            # independent of partition layout. No changes to the input price math.
+            options.sort(key=lambda r: (r["series_id"], r["ts"], r["revision_epoch"]))
+            data, receipt = history._dataset_receipt(
+                scope, spot, contracts, options, consume_rows=True, **coverage)
     return data, receipt
