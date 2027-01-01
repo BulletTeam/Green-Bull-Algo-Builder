@@ -1097,6 +1097,66 @@ def exercise_market(pools,root):
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
 
 
+def _save_linked_report(c,symbol,*,ist_day=None):
+    """Fixture only: allow one fresh recomputation on a measured IST rollover."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if ist_day is None:
+        ist=ZoneInfo("Asia/Kolkata")
+        ist_day=lambda:datetime.now(ist).date()
+    selection=dict(symbol=symbol,exchange="NSE",timeframe="daily",window=20)
+    for attempt in range(2):
+        before=ist_day()
+        response=c.post("/api/workspace/research",json=selection)
+        assert response.status_code==200,response.text
+        report=response.json()
+        response=c.post("/api/workspace/research/save",json=dict(
+            selection=selection,evidence_sha256=report["evidence_sha256"]))
+        after=ist_day()
+        if response.status_code==200:
+            return report,response.json()
+        # The server deliberately hashes calendar age and date into research
+        # evidence, so a crossing midnight can invalidate an otherwise exact
+        # preview. Never reuse the old hash or retry another failure kind.
+        if (attempt==0 and after==before+timedelta(days=1) and response.status_code==400
+                and response.json()=={"error":"research_changed_refresh"}):
+            continue
+        raise AssertionError(response.text)
+
+
+def _exercise_linked_report_midnight_retry():
+    """Deterministic control-flow probe; actual saved reports below use PG."""
+    from types import SimpleNamespace
+    day=date(2027,1,1)
+    next_day=day+timedelta(days=1)
+    def response(status,body):
+        return SimpleNamespace(status_code=status,text=json.dumps(body),json=lambda:body)
+    preview_a=response(200,{"evidence_sha256":"a"*64})
+    preview_b=response(200,{"evidence_sha256":"b"*64})
+    saved=response(200,{"report_id":"fixture"})
+    stale=response(400,{"error":"research_changed_refresh"})
+    other=response(400,{"error":"not_found"})
+    def run(replies,dates,success):
+        calls=[]
+        sequence=iter(replies)
+        def post(path,*,json):
+            calls.append((path,json))
+            return next(sequence)
+        try:
+            result=_save_linked_report(SimpleNamespace(post=post),"FIXTURE",ist_day=iter(dates).__next__)
+        except AssertionError:
+            assert not success
+        else:
+            assert success and result==(preview_b.json(),saved.json())
+        assert len(calls)==len(replies)
+        return calls
+    calls=run([preview_a,stale,preview_b,saved],[day,next_day,next_day,next_day],True)
+    assert [c[1]["evidence_sha256"] for c in calls if c[0].endswith("/save")]==["a"*64,"b"*64]
+    run([preview_a,stale],[day,day],False)
+    run([preview_a,other],[day,next_day],False)
+    run([preview_a,stale,preview_b,stale],[day,next_day,next_day,next_day],False)
+    print("LINKED REPLAY IST ROLLOVER FIXTURE PASS: fresh hash once, same-day stale and other errors reject",flush=True)
+
 def exercise_linked_replay(pools):
     """Owned immutable reports/revision over actual isolated PostgreSQL/HTTPS."""
     import os
@@ -1119,17 +1179,11 @@ def exercise_linked_replay(pools):
     def login(c,name):
         response=c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123"))
         assert response.status_code==200,response.text
-    def save_report(c,symbol):
-        select=dict(symbol=symbol,exchange="NSE",timeframe="daily",window=20)
-        r=c.post("/api/workspace/research",json=select)
-        assert r.status_code==200,r.text
-        r=r.json();response=c.post("/api/workspace/research/save",json=dict(selection=select,evidence_sha256=r["evidence_sha256"]))
-        assert response.status_code==200,response.text
-        return r,response.json()
+    _exercise_linked_report_midnight_retry()
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
         assert c.post(endpoint+"/prepare",json=dict(project_id=project,project_revision=1,project_sha256="0"*64,lab_id=lab,group_id=group,panels=[])).status_code==401
         login(c,"alice")
-        a,sa=save_report(c,"FIXTUREA");b,sb=save_report(c,"FIXTUREB")
+        a,sa=_save_linked_report(c,"FIXTUREA");b,sb=_save_linked_report(c,"FIXTUREB")
         named=dict(project_id=project,name="Exact linked evidence",revision=0,layout=layout)
         saved=c.post("/api/workspace/labs/projects/save",json=named)
         assert saved.status_code==200,saved.text
