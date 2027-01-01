@@ -1266,7 +1266,7 @@ def exercise_linked_replay(pools):
             assert all(restored[k]==r[k] for k in ("timeline","prefix_counts","panels","project_name","lab_name","group_name"))
         assert c.post("/api/auth/logout",json={}).status_code==200
         login(c,"bob")
-        _,foreign=save_report(c,"FIXTUREA")
+        _,foreign=_save_linked_report(c,"FIXTUREA")
         assert foreign["report_id"]!=sa["report_id"]
         assert c.post("/api/auth/logout",json={}).status_code==200
         login(c,"alice")
