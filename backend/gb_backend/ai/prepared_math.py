@@ -114,6 +114,10 @@ class PreparedMath:
         self.domain_latency = {method: _latency_bucket() for method in PUBLIC_METHODS}
         self.public_store = None
         self.public_store_suppressed = False
+        # Exact canonical public results only. A background miss is an
+        # eligible RAM value, not permission to churn the restart cache.
+        # Entries are removed with their LRU victim or unretained flight.
+        self.durable_states = {}
         self.durable_hits = self.durable_writes = 0
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
@@ -188,7 +192,7 @@ class PreparedMath:
     def get(self, method, source, compute):
         return self._request(method, source, compute)
 
-    def _request(self, method, source, compute, *, keyed=False):
+    def _request(self, method, source, compute, *, keyed=False, after=None):
         if not callable(compute):
             raise ValueError("invalid calculation callback")
         trace = {} if isinstance(method, str) and method in PUBLIC_METHODS else None
@@ -207,7 +211,7 @@ class PreparedMath:
             active.add(key)
             try:
                 callback = (lambda: compute(key)) if keyed else compute
-                result = self._get(key, size, callback, nested, background, trace)
+                result = self._get(key, size, callback, nested, background, trace, after=after)
                 if trace is not None:
                     trace["outcome"] = "completed"
                 return result
@@ -220,7 +224,7 @@ class PreparedMath:
         finally:
             self._record_latency(method, trace, started)
 
-    def _get(self, key, size, compute, nested, background, trace=None):
+    def _get(self, key, size, compute, nested, background, trace=None, *, after=None):
         started = monotonic()
         deadline = started + self.wait_seconds
         ticket = None
@@ -319,7 +323,9 @@ class PreparedMath:
         if cached is not None:
             # Warm decoding is part of end-to-end warm latency, not admission.
             try:
-                return json.loads(cached)
+                value=json.loads(cached)
+                if after is not None and not background:after(key,value)
+                return value
             finally:
                 with self.condition:
                     self.warm_readers -= 1
@@ -347,6 +353,7 @@ class PreparedMath:
                         # flight after its retention decision. Promote the
                         # exact bytes only if no different flight is present.
                         self._retain(key, raw, foreground=True)
+                if after is not None and not background:after(key,value)
                 return value
             finally:
                 with self.condition:
@@ -360,7 +367,9 @@ class PreparedMath:
                 if cacheable and len(value) <= self.max_bytes:
                     self._retain(key, value, foreground=not background or key in self.foreground_flights)
             future.set_result(value)
-            return json.loads(value)
+            decoded=json.loads(value)
+            if after is not None and not background:after(key,decoded)
+            return decoded
         except BaseException as exc:
             if not future.done():
                 future.set_exception(exc)
@@ -369,6 +378,7 @@ class PreparedMath:
             with self.condition:
                 self.flights.pop(key, None)
                 self.foreground_flights.discard(key)
+                if key not in self.entries:self.durable_states.pop(key,None)
                 if outer:
                     self.running -= 1
                     self.counters["compute_count"] += 1
@@ -401,6 +411,7 @@ class PreparedMath:
         for victim in victims:
             self.bytes -= len(self.entries.pop(victim))
             self.foreground_entries.discard(victim)
+            self.durable_states.pop(victim,None)
             self.counters["evicted"] += 1
         self.entries[key] = value
         self.bytes += len(value)
@@ -417,6 +428,7 @@ class PreparedMath:
                 raise PreparedBusy("prepared computation budget busy")
             self.public_store=store if store is not None and public_math_fingerprint() is not None else None
             self.public_store_suppressed=False
+            self.durable_states.clear()
 
     def public_daily(self, method, bars):
         """Only concrete canonical numerical callbacks can enter durable storage."""
@@ -436,15 +448,30 @@ class PreparedMath:
                     with self.condition:
                         self.durable_hits+=1
                         self.domain_latency[method]["counts"]["durable_hits"]+=1
+                        self.durable_states[key]="handled"
                     return saved
             value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
                    else chart_sma_series(bars))
-            if store is not None and disk_key is not None and store.put(method,disk_key,value):
+            if store is not None and disk_key is not None:
+                with self.condition:
+                    self.durable_states[key]="eligible"
+            return value
+        def promote(key,value):
+            # Called only for a foreground request while its existing
+            # cold/warm/follower admission slot is held, outside the mutex.
+            # A warmed background result can become durable when actually
+            # requested. Generic callbacks and repeated warm requests have
+            # no write authority, even if they use a public method label.
+            with self.condition:
+                store=None if self.public_store_suppressed else self.public_store
+                if store is None or self.durable_states.get(key)!="eligible":return
+                self.durable_states[key]="handled"
+            disk_key=public_disk_key(key)
+            if disk_key is not None and store.put(method,disk_key,value):
                 with self.condition:
                     self.durable_writes+=1
                     self.domain_latency[method]["counts"]["durable_writes"]+=1
-            return value
-        return self._request(method,bars,compute,keyed=True)
+        return self._request(method,bars,compute,keyed=True,after=promote)
 
     def invalidate_idle(self, authorize_and_record):
         """Bounded public cache recovery under the condition and permission lock.
@@ -461,6 +488,7 @@ class PreparedMath:
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
             old_suppressed=self.public_store_suppressed
             old_foreground=self.foreground_entries
+            old_durable_states=self.durable_states
             applied = False
             def apply():
                 nonlocal applied
@@ -470,6 +498,7 @@ class PreparedMath:
                     self.counters["evicted"] += len(self.entries)
                     self.entries = OrderedDict()
                     self.foreground_entries = set()
+                    self.durable_states = {}
                     self.bytes = 0
                     # Guardian recovery is process-scoped. Do not silently delete
                     # durable files; suppress their use until the next process start.
@@ -483,6 +512,7 @@ class PreparedMath:
                 self.entries, self.bytes, self.counters["evicted"] = old_entries, old_bytes, old_evictions
                 self.public_store_suppressed=old_suppressed
                 self.foreground_entries=old_foreground
+                self.durable_states=old_durable_states
                 raise
             return outcome
 

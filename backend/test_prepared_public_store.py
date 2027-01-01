@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from gb_backend.ai.instrument_research import summarize,chart_sma_series
 from gb_backend.ai.research_risk import risk_metrics
-from gb_backend.ai.prepared_math import PreparedMath,public_disk_key,public_math_fingerprint
+from gb_backend.ai.prepared_math import PreparedMath,public_disk_key,public_math_fingerprint,background_preparation
 from gb_backend.ai.prepared_public_store import PublicPreparedStore
 from gb_backend.ai.workspace_research import analyze
 from gb_backend.ai.research_evidence import canonical
@@ -158,3 +158,86 @@ class PublicPreparedStoreTests(TestCase):
         fixture._stored_instrument_research.reset_mock()
         with self.assertRaises(Denied):MarketMixin.instrument_research(fixture,'fixture-token',{'symbol':'FIXTURE','exchange':'NSE'},include_reviewed_actions=True)
         fixture._stored_instrument_research.assert_not_called()
+
+    def test_background_public_sweep_preserves_foreground_restart_cache_and_promotes_exact_warm_result(self):
+        method='daily-metrics-v1'
+        foreground=[bars(21),bars(22)]
+        backgrounds=[bars(23),bars(24),bars(25),bars(26)]
+        expected=[{**summarize(rows),**risk_metrics(rows)} for rows in foreground+backgrounds]
+        with TemporaryDirectory() as d:
+            store=PublicPreparedStore(Path(d)/'prepared',max_entries=2)
+            first=PreparedMath();first.set_public_store(store)
+            for rows,value in zip(foreground,expected):self.assertEqual(first.public_daily(method,rows),value)
+            files={p.name:p.read_bytes() for p in store.directory.iterdir()}
+            self.assertEqual(len(files),2);self.assertEqual(first.stats()['durable_writes'],2)
+            # This is the same preparation context and canonical numerical
+            # callback used when the research monitor sweeps the catalog.
+            with background_preparation():
+                for rows,value in zip(backgrounds,expected[2:]):
+                    self.assertEqual(first.public_daily(method,rows),value)
+            self.assertEqual({p.name:p.read_bytes() for p in store.directory.iterdir()},files)
+            self.assertEqual(first.stats()['durable_writes'],2)
+            self.assertEqual(first.stats()['domains'][method]['durable_writes'],2)
+            restarted=PreparedMath();restarted.set_public_store(store)
+            with patch('gb_backend.ai.instrument_research.summarize',side_effect=AssertionError('foreground restart recomputed')):
+                # Read-only background lookup of an existing durable value
+                # remains a real hit, never another write.
+                with background_preparation():
+                    self.assertEqual(restarted.public_daily(method,foreground[0]),expected[0])
+                self.assertEqual(restarted.public_daily(method,foreground[1]),expected[1])
+            self.assertEqual(restarted.stats()['durable_hits'],2)
+            self.assertEqual(restarted.stats()['durable_writes'],0)
+            self.assertEqual({p.name:p.read_bytes() for p in store.directory.iterdir()},files)
+            # Explicit foreground access to an exact warmed canonical
+            # background result promotes it once, without recomputation.
+            with patch('gb_backend.ai.instrument_research.summarize',side_effect=AssertionError('warm promotion recomputed')):
+                self.assertEqual(first.public_daily(method,backgrounds[-1]),expected[-1])
+                self.assertEqual(first.public_daily(method,backgrounds[-1]),expected[-1])
+            self.assertEqual(first.stats()['durable_writes'],3)
+            key,_=PreparedMath.key(method,backgrounds[-1])
+            self.assertEqual(store.get(method,public_disk_key(key)),expected[-1])
+            self.assertEqual(len(list(store.directory.iterdir())),2)
+
+    def test_foreground_follower_promotes_background_canonical_flight_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from time import monotonic,sleep
+        method='daily-metrics-v1';rows=bars(30);expected={**summarize(rows),**risk_metrics(rows)}
+        entered,release=Event(),Event()
+        def blocked(data):
+            entered.set()
+            if not release.wait(5):raise RuntimeError('fixture blocked')
+            return summarize(data)
+        with TemporaryDirectory() as d:
+            store=PublicPreparedStore(Path(d)/'prepared')
+            cache=PreparedMath(wait_seconds=5);cache.set_public_store(store)
+            def background():
+                with background_preparation():return cache.public_daily(method,rows)
+            with patch('gb_backend.ai.instrument_research.summarize',side_effect=blocked),ThreadPoolExecutor(max_workers=2) as pool:
+                leader=pool.submit(background)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    follower=pool.submit(cache.public_daily,method,rows)
+                    deadline=monotonic()+2
+                    while cache.stats()['joined']!=1 and monotonic()<deadline:sleep(.01)
+                    self.assertEqual(cache.stats()['joined'],1)
+                finally:release.set()
+                self.assertEqual(leader.result(timeout=5),expected)
+                self.assertEqual(follower.result(timeout=5),expected)
+            self.assertEqual(cache.stats()['durable_writes'],1)
+            self.assertEqual(cache.stats()['domains'][method]['durable_writes'],1)
+            key,_=PreparedMath.key(method,rows)
+            self.assertEqual(store.get(method,public_disk_key(key)),expected)
+
+    def test_generic_cache_result_never_gains_durable_authority_from_public_warm_hit(self):
+        method='daily-metrics-v1';rows=bars(32)
+        # Even a shape-compatible generic cached value is not evidence that
+        # the canonical public numerical callback actually produced it.
+        expected={**summarize(rows),**risk_metrics(rows)}
+        with TemporaryDirectory() as d:
+            store=PublicPreparedStore(Path(d)/'prepared')
+            cache=PreparedMath();cache.set_public_store(store)
+            self.assertEqual(cache.get(method,rows,lambda:expected),expected)
+            self.assertEqual(cache.public_daily(method,rows),expected)
+            self.assertEqual(cache.stats()['durable_writes'],0)
+            self.assertEqual(list(store.directory.iterdir()),[])

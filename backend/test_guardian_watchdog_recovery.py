@@ -167,6 +167,71 @@ class WatchdogRecoveryTests(TestCase):
         self.assertIn("guardian_interrupt_unresolved",str(log.call_args_list))
         self.assertIn("guardian_restart_blocked",str(log.call_args_list))
 
+    def test_uncertain_termination_never_reissued_after_healthy_then_stale(self):
+        child,stop,times=self._live_child_until_clean_exit()
+        waits=[0]
+        child.poll.side_effect=lambda:0 if waits[0]>=26 else None
+        def wait(_):waits[0]+=1;return False
+        stop.wait.side_effect=wait
+        child.terminate.side_effect=TimeoutError("private uncertain termination")
+        interrupt=Mock(side_effect=lambda begin:begin())
+        restart=Mock(return_value=None)
+        def heartbeat(*_args,**_kwargs):
+            return {"state":"observed" if 10<=waits[0]<=13 else "stale","pid":123}
+        with patch("subprocess.Popen",return_value=child) as launch,patch("time.monotonic",side_effect=lambda:next(times)),patch(
+                "gb_backend.reliability.watchdog.inspect_heartbeat",side_effect=heartbeat),patch("builtins.print") as log:
+            self.assertEqual(supervise(["guardian"],restart_budget=1,stop=stop,directory="fixture",
+                restart=restart,interrupt=interrupt),0)
+        # An observed heartbeat is not a receipt for an earlier TERM.
+        launch.assert_called_once()
+        interrupt.assert_called_once()
+        child.terminate.assert_called_once()
+        child.kill.assert_not_called();restart.assert_not_called()
+        events=str(log.call_args_list)
+        self.assertIn("guardian_interrupt_unresolved",events)
+        self.assertIn("termination_outcome_unknown",events)
+        self.assertNotIn("guardian_interrupt_blocked",events)
+        self.assertNotIn("private uncertain termination",events)
+
+    def test_guarded_callback_cannot_repeat_uncertain_termination(self):
+        child,stop,times=self._live_child_until_clean_exit()
+        child.terminate.side_effect=TimeoutError("private uncertain termination")
+        def gated_twice(begin):
+            try:begin()
+            except TimeoutError:pass
+            return begin()
+        interrupt=Mock(side_effect=gated_twice)
+        restart=Mock(return_value=None)
+        with patch("subprocess.Popen",return_value=child) as launch,patch("time.monotonic",side_effect=lambda:next(times)),patch(
+                "gb_backend.reliability.watchdog.inspect_heartbeat",return_value={"state":"stale","pid":123}):
+            self.assertEqual(supervise(["guardian"],restart_budget=1,stop=stop,directory="fixture",
+                restart=restart,interrupt=interrupt),0)
+        launch.assert_called_once();interrupt.assert_called_once()
+        child.terminate.assert_called_once();child.kill.assert_not_called();restart.assert_not_called()
+
+    def test_permission_decline_before_termination_can_requalify_after_health_recovery(self):
+        child,stop,times=self._live_child_until_clean_exit()
+        waits=[0]
+        child.poll.side_effect=lambda:0 if waits[0]>=26 else None
+        def wait(_):waits[0]+=1;return False
+        stop.wait.side_effect=wait
+        calls=[]
+        def permit(begin):
+            calls.append(True)
+            # First denial never enters the side-effect boundary.
+            if len(calls)==1:return None
+            return begin()
+        def heartbeat(*_args,**_kwargs):
+            return {"state":"observed" if 10<=waits[0]<=13 else "stale","pid":123}
+        restart=Mock(return_value=None)
+        with patch("subprocess.Popen",return_value=child) as launch,patch("time.monotonic",side_effect=lambda:next(times)),patch(
+                "gb_backend.reliability.watchdog.inspect_heartbeat",side_effect=heartbeat):
+            self.assertEqual(supervise(["guardian"],restart_budget=1,stop=stop,directory="fixture",
+                restart=restart,interrupt=permit),1)
+        launch.assert_called_once()
+        self.assertEqual(calls,[True,True])
+        child.terminate.assert_called_once();child.kill.assert_not_called();restart.assert_called_once()
+
     def test_intentional_stop_still_cleans_up_owned_child(self):
         from threading import Event
         import subprocess
