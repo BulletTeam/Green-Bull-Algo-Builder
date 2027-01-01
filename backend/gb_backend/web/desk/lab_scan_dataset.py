@@ -1,4 +1,5 @@
 """Literal immutable selected scan rows mapped to an explicitly chosen sheet."""
+from .lab_scan_cross_section import JS as SCAN_CROSS_JS
 JS=r"""
 function dockScanDatasetTransfer(host,l){
  const box=node('section',''),source=node('select',''),dest=node('select',''),out=node('div',''),status=node('p','');
@@ -25,6 +26,7 @@ function dockScanDatasetTransfer(host,l){
    preview=r;status.textContent='Exact '+r.rows.length+' selected scan rows · page SHA-256 '+r.scan_page_sha256;
    labTable(out,['Instrument','State','Close','Change %','Volume','Observed day'],r.rows.map((_,i)=>[...'ABCDEF'].map(col=>r.cells[col+(i+1)])));
    dockLinkedRowActions(out,r,'scan',(i,button)=>dockHighlightMappedRow(out,l,dest,r,i,'scan',status,button,()=>preview===r));
+   dockScanCrossView(out,l,dest,r,()=>preview===r);
   }catch(e){if(gen===epoch&&req===rev&&box.isConnected)status.textContent=e.message;}
  });
  const map=dockButton('Map pinned scan rows to sheet',async()=>{
@@ -45,4 +47,4 @@ function dockScanDatasetTransfer(host,l){
  });
  box.append(node('h4','Selected scan rows → literal sheet'),node('p','Private immutable selected ordinary scan dataset. Every selected instrument must be in this Lab and the destination sheet context. Edited cell values no longer inherit scan lineage.'),load,source,dest,previewButton,map,status,out);host.append(box);
 }
-"""
+""" + SCAN_CROSS_JS
