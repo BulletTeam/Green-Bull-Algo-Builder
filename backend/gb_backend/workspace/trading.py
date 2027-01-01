@@ -169,7 +169,7 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
-    def backtest_saved_strategy(self,token,b,*,coverage_only=False):
+    def backtest_saved_strategy(self,token,b,*,coverage_only=False,paged_limits=None):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
@@ -187,6 +187,11 @@ class TradingMixin:
         if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
+        paged=paged_limits is not None
+        if paged and (coverage_only or type(paged_limits) is not dict or
+                set(paged_limits)!={"max_archive_bytes","max_charts","max_legs_per_trade","max_trades"} or
+                any(type(v) is not int or v<1 for v in paged_limits.values())):
+            raise ValueError("invalid internal paged retention limits")
         run_id=None if coverage_only else reports.parse_run_id(b["run_id"]) if "run_id" in b else uuid4()
         digest=None if coverage_only else reports.request_digest(b)
         with self.workspace(token) as (c,owner):
@@ -208,7 +213,72 @@ class TradingMixin:
                 private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args)
             else:
                 private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args,option_family=family)
+        def validate_candidate(coverage,candidate,scope):
+            dataset=candidate.get("dataset",{}) if isinstance(candidate,dict) else {}
+            dataset_scope=dataset.get("scope",{}) if isinstance(dataset,dict) else {}
+            dataset_hash=coverage.get("dataset_sha256")
+            if (not isinstance(candidate,dict) or candidate.get("backtest_performed") is not True
+                    or any(candidate.get(k)!=saved[k] or coverage.get(k)!=saved[k]
+                           for k in ("strategy_id","snapshot_hash","instrument"))
+                    or not isinstance(dataset,dict) or not isinstance(dataset_scope,dict)
+                    or any(dataset_scope.get(k)!=v for k,v in scope.items())
+                    or not isinstance(dataset_hash,str) or len(dataset_hash)!=64
+                    or dataset.get("dataset_sha256")!=dataset_hash
+                    or dataset_scope.get("option_archive")!="upstox_option"
+                    or not isinstance(coverage.get("spot_source"),str)
+                    or dataset_scope.get("spot_source")!=coverage.get("spot_source")
+                    or dataset.get("reviewed_open_dates")!=list(reversed(coverage["covered_dates"]))
+                    or dataset.get("state")!="stored_history"):
+                raise Denied("archive_coverage_changed")
+
+        if paged:
+            # The internal mode retains only a complete freshly evaluated
+            # full-window candidate; a subset has no matching full receipt.
+            from contextlib import contextmanager
+            from ..strategy.pg_backtest_paged import retain_paged
+
+            @contextmanager
+            def transaction():
+                with self.workspace(token) as (conn,principal):
+                    if principal!=owner:raise Denied("not_found")
+                    yield conn
+
+            def retain_completed(coverage,candidate,render_trade):
+                if coverage.get("state")!="verified" or b["days"]!=coverage.get("max_days") or b["coverage_token"]!=coverage.get("coverage_token"):
+                    raise Denied("archive_coverage_changed")
+                scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][-1],
+                           last=coverage["through_date"])
+                validate_candidate(coverage,candidate,scope)
+                if candidate.get("execution_eligible") is not False or candidate.get("live_orders_enabled") is not False:
+                    raise Denied("backtest_report_scope_mismatch")
+                if source is not None:candidate=dict(candidate,archive_source=source)
+
+                def source_binding(selected):
+                    # No credentials: only immutable run/source scope hashes
+                    # and selected account's revision, as already verified.
+                    selected=None if selected is None else [str(selected[0]),selected[1]]
+                    return dict(source=source,routing=selected,
+                                coverage_token=coverage["coverage_token"],
+                                dataset_sha256=coverage["dataset_sha256"],
+                                strategy_id=saved["strategy_id"],
+                                revision_hash=saved["snapshot_hash"],scope=dict(candidate["dataset"]["scope"]))
+
+                expected=source_binding(binding)
+
+                def recheck_binding(conn):
+                    owned_revision(conn,owner,b["strategy_id"],b["snapshot_hash"])
+                    current=None if source=="existing_archive" else route(conn,owner)
+                    return source_binding(current)
+
+                # Refuse changed owner/revision/route before staging; the
+                # store independently checks again before publishing.
+                with transaction() as conn:
+                    if recheck_binding(conn)!=expected:
+                        raise Denied("archive_coverage_changed")
+                return retain_paged(transaction,owner,run_id,digest,saved,candidate,render_trade,
+                    binding=expected,recheck_binding=recheck_binding,**paged_limits)
         proof_scope={} if coverage_only else {"full_window_request":(b["days"],b["coverage_token"])}
+        if paged:proof_scope["retain_completed"]=retain_completed
         coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private,**proof_scope)
         # This internal candidate must never enter the public coverage JSON.
         candidate=coverage.get("_full_window_candidate")
@@ -220,25 +290,19 @@ class TradingMixin:
             if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
             scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
                        last=coverage["through_date"])
+            if paged:
+                if b["days"]!=coverage["max_days"]:
+                    raise Denied("paged_full_window_required")
+                if not isinstance(candidate,dict) or candidate.get("run_id")!=str(run_id):
+                    raise Denied("backtest_persistence_unavailable")
+                # The callback verified and persisted the exact result before
+                # the model was released; no second or legacy retention.
+                validate_candidate(coverage,candidate,scope)
+                return candidate
             if b["days"]==coverage["max_days"]:
                 # The request token and the retained evaluation must describe
                 # the same exact owner revision, source and full-window input.
-                dataset=candidate.get("dataset",{}) if isinstance(candidate,dict) else {}
-                dataset_scope=dataset.get("scope",{}) if isinstance(dataset,dict) else {}
-                dataset_hash=coverage.get("dataset_sha256")
-                if (not isinstance(candidate,dict) or candidate.get("backtest_performed") is not True
-                        or any(candidate.get(k)!=saved[k] or coverage.get(k)!=saved[k]
-                               for k in ("strategy_id","snapshot_hash","instrument"))
-                        or not isinstance(dataset,dict) or not isinstance(dataset_scope,dict)
-                        or any(dataset_scope.get(k)!=v for k,v in scope.items())
-                        or not isinstance(dataset_hash,str) or len(dataset_hash)!=64
-                        or dataset.get("dataset_sha256")!=dataset_hash
-                        or dataset_scope.get("option_archive")!="upstox_option"
-                        or not isinstance(coverage.get("spot_source"),str)
-                        or dataset_scope.get("spot_source")!=coverage.get("spot_source")
-                        or dataset.get("reviewed_open_dates")!=list(reversed(coverage["covered_dates"]))
-                        or dataset.get("state")!="stored_history"):
-                    raise Denied("archive_coverage_changed")
+                validate_candidate(coverage,candidate,scope)
                 result=candidate
             else:
                 result=run_saved_backtest(self.market_reader,saved,scope,capture_report=True,**private)
