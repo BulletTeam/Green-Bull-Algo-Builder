@@ -62,7 +62,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_109', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_109', 'market': 'market_014'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -123,6 +123,24 @@ class Tests(unittest.TestCase):
                 latest = next((ROOT / name / 'versions').glob(HEADS[name].split('_')[1] + '_*.py'))
                 with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                     runpy.run_path(str(latest))['downgrade']()
+
+    def test_market_014_source_generation_contract(self):
+        output=io.StringIO()
+        command.upgrade(config_for('market',output=output),'market_013:market_014',sql=True)
+        sql=output.getvalue()
+        self.assertIn('CREATE TABLE gb_market.backtest_source_generations',sql)
+        self.assertIn('GRANT SELECT ON gb_market.backtest_source_generations TO gb_market_reader',sql)
+        self.assertNotIn('GRANT INSERT ON gb_market.backtest_source_generations',sql)
+        self.assertNotIn('GRANT UPDATE ON gb_market.backtest_source_generations',sql)
+        self.assertNotIn('GRANT DELETE ON gb_market.backtest_source_generations',sql)
+        self.assertEqual(sql.count('CREATE TRIGGER gb_bt_source_'),37)
+        self.assertEqual(sql.count('ENABLE ALWAYS TRIGGER gb_bt_source_'),37)
+        self.assertIn('REFERENCING OLD TABLE AS bt_old NEW TABLE AS bt_new',sql)
+        self.assertIn('BEFORE TRUNCATE',sql)
+        self.assertIn('pg_advisory_xact_lock(573418684)',sql)
+        self.assertIn('SELECT * FROM bt_old EXCEPT SELECT * FROM bt_new',sql)
+        self.assertIn('Unsupported Backtest source relation topology',sql)
+        self.assertEqual(ScriptDirectory.from_config(config_for('market')).get_revision('market_014').down_revision,'market_013')
 
     def test_chart_drawing_revision_migration_is_owner_append_only(self):
         output=io.StringIO()
