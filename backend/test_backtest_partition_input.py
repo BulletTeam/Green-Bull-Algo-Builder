@@ -70,10 +70,11 @@ class PartitionReadTests(unittest.TestCase):
             excluded[d.isoformat()] = 2
         return [r for d in sorted(reviewed_days) for r in self.spot[d]]
 
-    def option_read(self, connection, scope, first, last, *, reviewed_days, excluded):
+    def option_read(self, connection, scope, first, last, *, reviewed_days, excluded, expiry_scope=None):
         self.assertIs(connection, self.connection)
+        self.assertTrue(all(first<=day<=last for day in reviewed_days))
         # The global expiry horizon must not shrink with each partition.
-        self.assertEqual((first,last),(FIRST,LAST))
+        self.assertEqual(expiry_scope or (first,last),(FIRST,LAST))
         for d in reviewed_days:
             excluded[d.isoformat()] = 3
         return self.contracts, sorted(
@@ -150,6 +151,42 @@ class PartitionReadTests(unittest.TestCase):
             # First loss affects future whole-lot compound sizing. A separate
             # daily run would not retain this exact inter-session history.
             self.assertNotEqual(b["trades"][0]["lots"],b["trades"][1]["lots"])
+
+    def test_actual_reader_binds_local_observations_and_global_expiry_horizon(self):
+        from gb_backend.database.derivative_plans import epoch_bounds
+        contract=self.contracts[0]
+        rows=[r for r in self.options[FIRST] if r["series_id"]==contract["series_id"]]
+        # SQL transport is mocked in this offline guard; the corresponding
+        # real disposable PostgreSQL test runs the same reader without mocks.
+        q1=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:[contract]))
+        q2=SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:rows))
+        scope=dict(BODY,spot_source=SOURCE,option_archive="upstox_option")
+        with patch.object(h,"q",side_effect=[q1,q2]) as query, \
+                patch.object(h,"series_row",side_effect=lambda x:x):
+            contracts, observations=h._option_rows(self.connection,scope,FIRST,FIRST,
+                reviewed_days={FIRST},expiry_scope=(FIRST,LAST))
+        self.assertEqual(contracts,[contract])
+        self.assertEqual(observations,rows)
+        self.assertEqual(query.call_count,2)
+        for call in query.call_args_list:
+            lo,hi=epoch_bounds(FIRST,FIRST)
+            self.assertEqual((call.kwargs["lo"],call.kwargs["hi"]),(lo,hi))
+            self.assertEqual(call.kwargs["reviewed_days"],[FIRST])
+        self.assertEqual(query.call_args_list[0].kwargs["first"],FIRST)
+        self.assertEqual(query.call_args_list[0].kwargs["expiry_limit"],LAST+timedelta(days=45))
+        self.assertEqual(query.call_args_list[0].kwargs["cap"],h.MAX_CONTRACTS+1)
+        self.assertEqual(query.call_args_list[1].kwargs["cap"],h.MAX_OPTION_ROWS+1)
+        for horizon in ((FIRST+timedelta(days=1),LAST),(FIRST,FIRST-timedelta(days=1)),
+                        (FIRST,FIRST+timedelta(days=732)),(FIRST,LAST-timedelta(days=1)),[FIRST,LAST]):
+            with self.subTest(horizon=horizon), patch.object(h,"q") as query:
+                with self.assertRaisesRegex(ValueError,"invalid partition expiry horizon"):
+                    h._option_rows(self.connection,scope,FIRST,FIRST,
+                        reviewed_days={FIRST},expiry_scope=horizon)
+                query.assert_not_called()
+        with patch.object(h,"q") as query, self.assertRaisesRegex(ValueError,"invalid partition expiry horizon"):
+            h._option_rows(self.connection,scope,FIRST,LAST,reviewed_days={FIRST},
+                expiry_scope=(FIRST,LAST),exact_keys=[(LAST,"CE",Decimal("100"))])
+        query.assert_not_called()
 
     def test_two_partial_sources_never_form_a_complete_window(self):
         def partial(c, scope, a, b, **kw):
