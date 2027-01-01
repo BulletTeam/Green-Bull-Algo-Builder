@@ -499,6 +499,90 @@ class DurableExecutionReceiptTests(unittest.TestCase):
             self.assertEqual(out["state"],"unavailable")
             self.assertFalse(out["recovery_authority"] or out["retry_authority"])
 
+    def review_partition_fixture(self):
+        from copy import deepcopy
+        from uuid import uuid4
+        evidence=deepcopy(self.evidence)
+        extra=[str(uuid4()) for _ in range(41)]
+        evidence["recorded_attempts"]+=len(extra)
+        for i,bid in enumerate(extra):
+            evidence["dispatch_states"][bid]="unknown" if i%2==0 else "not_claimed"
+            evidence["legs"][1]["observation_versions"][bid]=2 if i<40 else None
+        evidence["pending_bindings"].append(extra[-1])
+        evidence["legs"][1]["pending_bindings"].append(extra[-1])
+        def cancel(state):
+            return dict(state=state,execution_eligible=False,live_orders_enabled=False)
+        evidence["cancel_states"]={str(self.attempt):cancel("acknowledged"),str(self.other):cancel("unknown"),
+                                   extra[1]:cancel("cancelled_confirmed")}
+        return evidence,extra
+
+    def test_distinct_retained_binding_review_partition_does_not_double_count_overlap(self):
+        from gb_backend.execution.retained_run_evidence import run_uncertainty
+        evidence,extra=self.review_partition_fixture()
+        summary=run_uncertainty(evidence,self.run);p=summary["binding_review_partition"]
+        self.assertEqual(p["classified_bindings"],43)
+        self.assertEqual(p["distinct_review_bindings"],23)
+        self.assertEqual(p["multiple_reason_bindings"],3)
+        self.assertEqual(p["no_listed_reason_bindings"],20)
+        self.assertEqual(p["reason_counts"],dict(unknown_dispatch=22,unobserved=2,pending_observed=1,pending_cancel=2))
+        self.assertEqual(p["cells"]["unknown"]["terminal_observed"]["no_receipt"],20)
+        self.assertEqual(p["cells"]["unknown"]["unobserved"]["pending_receipt"],1)
+        self.assertEqual(p["cells"]["acknowledged"]["pending_observed"]["pending_receipt"],1)
+        self.assertEqual(p["cells"]["not_claimed"]["terminal_observed"]["terminal_receipt"],1)
+        self.assertEqual(summary["observed_open_legs"],1)
+        self.assertEqual(sum(n for d in p["cells"].values() for o in d.values() for n in o.values()),43)
+        self.assertFalse(any(p[k] for k in ("account_position_verified","fresh_broker_verification",
+                                           "recovery_authority","retry_authority","execution_eligible","live_orders_enabled")))
+        self.assertNotIn(extra[0],str(p))
+        evidence["cancel_states"][str(self.other)]["state"]="cancelled_confirmed"
+        invalid=run_uncertainty(evidence,self.run)
+        self.assertEqual(invalid["state"],"unavailable");self.assertIsNone(invalid["binding_review_partition"])
+
+    def test_actual_recovery_review_renderer_checks_distinct_partition_and_has_no_controls(self):
+        import json,shutil,subprocess
+        from gb_backend.execution.retained_run_evidence import run_uncertainty
+        from gb_backend.web.desk.lab_market_workbench import JS
+        if not shutil.which("node"):self.skipTest("Node required")
+        evidence,_=self.review_partition_fixture()
+        summary=run_uncertainty(evidence,self.run)
+        code=JS[JS.index("function dockExecutionTiming("):JS.index("function dockCost(")]
+        script=r"""
+const assert=require('node:assert/strict');
+const node=(tag,text)=>({tag,text,children:[],append(...x){this.children.push(...x);}});
+const dockExecutionDecisionReview=()=>{};
+const labTable=(out,headers,rows)=>out.append(node('table',JSON.stringify({headers,rows})));
+"""+code+"\nconst summary="+json.dumps(summary,allow_nan=False)+";\n"+r"""
+const render=u=>{const out=node('div','');dockExecutionTiming(out,{method:'Retained evidence',attempts:[],run_uncertainty:u});return JSON.stringify(out);};
+const shown=render(summary);
+assert.match(shown,/23 distinct retained bindings/);
+assert.match(shown,/3 with multiple reasons/);
+assert.match(shown,/20 with none of these reasons/);
+assert.match(shown,/Open legs remain separate/);assert.match(shown,/Unknown dispatch with terminal observation 20/);
+assert.match(shown,/No current account-position verification, recovery or retry authority/);
+assert.doesNotMatch(shown,/"tag":"button"/);
+assert.match(shown,/Terminal cancel receipt/);
+for(const alter of [
+ u=>u.binding_review_partition.distinct_review_bindings++,
+ u=>u.binding_review_partition.multiple_reason_bindings++,
+ u=>u.binding_review_partition.cells.unknown.unobserved.pending_receipt++,
+ u=>u.binding_review_partition.cells.unknown.unobserved.no_receipt='1',
+ u=>u.binding_review_partition.cells.unknown.unobserved.terminal_receipt=1,
+ u=>u.binding_review_partition.reason_counts.pending_cancel++,
+ u=>u.binding_review_partition.recovery_authority=true,
+ u=>u.fresh_broker_verification=true,
+ u=>u.unobserved_by_dispatch.unknown++,
+ u=>u.transport_unknown_with_terminal_observation++,
+ u=>u.cancel_counts.unknown++
+]){
+ const bad=structuredClone(summary);alter(bad);const rendered=render(bad);
+ assert.match(rendered,/Distinct binding review partition unavailable/);
+ assert.doesNotMatch(rendered,/23 distinct retained bindings/);
+ assert.doesNotMatch(rendered,/"tag":"button"/);
+}
+"""
+        proc=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
     def test_execution_report_renders_full_retained_summary_without_retry_control(self):
         import shutil,subprocess
         from gb_backend.web.desk.lab_market_workbench import JS
