@@ -17,6 +17,7 @@ from .derivative_reader import series_row
 from .reference_plans import digest
 
 MAX_DAYS = 31
+MAX_PARTITIONED_CALENDAR_DAYS = 732  # Input planning only; public Backtest cap remains MAX_DAYS.
 MAX_OPTION_ROWS = 250000
 MAX_CONTRACTS = 1000
 MAX_EXACT_FLOAT_INT = 2**53
@@ -212,13 +213,29 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     return [dict(r) for r in rows]
 
 
-def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None):
+def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None,expiry_scope=None):
     """Select archive inputs without modifying their original records.
 
     Only an automatic backtest with exact, paired session evidence can
     project a regular-session slice. All manual/raw archive reads stay strict.
     """
     if scope["option_archive"] is None:return [],[]
+    # For a partition of one previously reviewed global interval, only
+    # observation timestamps are narrowed. Keep the original whole-window
+    # expiry horizon, otherwise a long-dated contract can disappear from an
+    # earlier chunk even though the monolithic query admits its observations.
+    # This is an internal reader-only option; ordinary callers are unchanged.
+    expiry_first,expiry_last=first,last
+    if expiry_scope is not None:
+        if (exact_keys is not None or type(expiry_scope) is not tuple or len(expiry_scope)!=2
+                or any(type(d) is not date for d in (*expiry_scope,first,last))
+                or not date(1990,1,1)<=expiry_scope[0]<=first<=last<=expiry_scope[1]
+                or (expiry_scope[1]-expiry_scope[0]).days+1>MAX_PARTITIONED_CALENDAR_DAYS
+                or scope.get("first")!=expiry_scope[0].isoformat()
+                or scope.get("last")!=expiry_scope[1].isoformat()
+                or (last-first).days>=MAX_DAYS):
+            raise ValueError("invalid partition expiry horizon")
+        expiry_first,expiry_last=expiry_scope
     lo,hi=epoch_bounds(first,last)
     day_clause=""
     day_params={}
@@ -230,7 +247,7 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_key
         day_params["reviewed_days"]=sorted(reviewed_days)
     # Selection mirrors the existing Builder expiry horizon, but reads only
     # exact retained source keys, never Dhan rolling or nearest-future proxies.
-    params=dict(instrument=scope["instrument"],first=first,expiry_limit=last+timedelta(days=45),lo=lo,hi=hi)
+    params=dict(instrument=scope["instrument"],first=expiry_first,expiry_limit=expiry_last+timedelta(days=45),lo=lo,hi=hi)
     expiry_clause="AND s.expiry BETWEEN :first AND :expiry_limit"
     if exact_keys is not None:
         # Zipped parameter arrays match the whole expiry/type/strike tuple.

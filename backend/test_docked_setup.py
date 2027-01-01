@@ -50,13 +50,13 @@ const lab={kind:'options',strategy:ref,panels:[p],draft:{legs:[{hypothetical:tru
 const dockCurrent=()=>lab,dockPanelContext=(panel,l)=>panel.context||l;
 const review={...ref,instrument:'N50',timeframe:5,signal_chart:'spot',source:'shared_builder_normalization',
  normalized_only:true,execution_eligible:false,backtest_performed:false,live_orders_enabled:false,
- cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,legs:[{}]}]};
+ cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',expiry_date:null,strike_mode:'atm',strike:{mode:'atm'},lots:1}]}]};
 const listed={items:[{...ref,instrument:'N50',secondary_index:null}]};
 const sample=i=>({closed_at:day+'T09:'+String(20+i*5).padStart(2,'0')+':00+05:30',close:'100.0',condition_state:'spot_condition_true',conditions:[{slot_index:0,left:'100.0',right:'90.0',state:'match'}]});
 const receipt={...ref,instrument:'N50',source:'legacy_gb_spot',scope:'spot_entry_condition_only',start:day,end:day,
  live:false,execution_eligible:false,provider_verified:false,calendar_verified:false,contract_mapping_verified:false,
  acquisition_cutoff_verified:false,evidence_sha256:'b'.repeat(64),timeframe_minutes:5,limitations:['No full setup evidence.'],
- supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{on:true,join:'AND',group_open:0,group_close:0,l:'close',ls:'0',op:'above',r:'number',rs:'0',num:'90',mul:'1'}],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'selected',strike_mode:'fixed',lots:'1'}]}],
+ supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{on:true,join:'AND',group_open:0,group_close:0,l:'close',ls:'0',op:'above',r:'number',rs:'0',num:'90',mul:'1'}],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'near',strike_mode:'atm',lots:'1'}]}],
  days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:'c'.repeat(64),
  cases:[{case_index:0,state:'spot_condition_matches',matches:3,unknown_bars:0,window_bars:3,
  full_setup_state:'unknown_contract_and_execution_evidence',samples:[sample(0),sample(1),sample(2)],samples_truncated:false}]}]};
@@ -118,12 +118,33 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  assert.equal(dockSavedSetupCaseWitness(invalid,day,0),null);
  const truncated=structuredClone(receipt);truncated.days[0].cases[0].matches=11;
  assert.equal(dockSavedSetupCaseWitness(truncated,day,0),null);
- const contract=structuredClone(receipt);contract.days[0].cases[0].contract_evidence=[{state:'complete_nominal_contract_session',expiry:'2025-01-03',option_type:'CE',strike:'26000',series_id:'f'.repeat(64),observed_minutes:375,observation_sha256:'a'.repeat(64),
- sample_closes:contract.days[0].cases[0].samples.map(x=>({closed_at:x.closed_at,close:'25'}))}];
- const witness=dockSavedSetupCaseWitness(contract,day,0);assert.equal(witness.evidence.length,1);
- dockSavedSetupInspect(node('div',''),witness);assert.equal(tables.findLast(t=>t.cols.includes('Archived close')).rows[0][2],'25');
- contract.days[0].cases[0].contract_evidence[0].sample_closes[0].closed_at='2025-01-02T09:19:00+05:30';
- assert.equal(dockSavedSetupCaseWitness(contract,day,0),null);
+ const exactReview={...review,cases:[{...review.cases[0],legs:[
+  {action:'BUY',option_type:'CE',role:'main',expiry:'selected',expiry_date:'2025-01-03',strike_mode:'fixed',strike:{mode:'fixed',fixed:26000},lots:1},
+  {action:'SELL',option_type:'CE',role:'hedge',expiry:'selected',expiry_date:'2025-01-10',strike_mode:'fixed',strike:{mode:'fixed',fixed:26000},lots:1}]}]};
+ const contract=structuredClone(receipt);contract.scope='saved_entry_condition_research';contract.option_archive='upstox_option';contract.contract_dataset_sha256='d'.repeat(64);
+ contract.cases[0].legs=exactReview.cases[0].legs.map(({action,option_type,role,expiry,strike_mode,lots})=>({action,option_type,role,expiry,strike_mode,lots:String(lots)}));
+ contract.days[0].cases[0].contract_evidence=[
+  {state:'complete_nominal_contract_session',expiry:'2025-01-03',option_type:'CE',strike:'26000.00000000',series_id:'f'.repeat(64),source_key:'fixture-1',metadata_digest:'d'.repeat(64),observed_minutes:375,observation_sha256:'a'.repeat(64),
+   sample_closes:contract.days[0].cases[0].samples.map(x=>({closed_at:x.closed_at,close:'25.0'}))},
+  {state:'missing_or_incomplete_contract_session',expiry:'2025-01-10',option_type:'CE',strike:'26000',series_id:'e'.repeat(64),source_key:'fixture-2',metadata_digest:'c'.repeat(64),observed_minutes:374,observation_sha256:'b'.repeat(64)}];
+ assert.equal(dockSavedSetupReceiptValid(contract,item,exactReview,day,day),true);
+ const witness=dockSavedSetupCaseWitness(contract,day,0);assert.equal(witness.evidence.length,2);
+ dockSavedSetupInspect(node('div',''),witness);assert.equal(tables.findLast(t=>t.cols.includes('Archived close')).rows[0][2],'25.0');
+ // The same option side and strike can have different expiries: length and hash
+ // shape alone must not allow swapped retained identities or absent legs.
+ const swapped=structuredClone(contract);swapped.days[0].cases[0].contract_evidence.reverse();
+ const missingContract=structuredClone(contract);missingContract.days[0].cases[0].contract_evidence.pop();
+ const missingArchive=structuredClone(receipt);missingArchive.cases[0].legs=contract.cases[0].legs;
+ const renamed=structuredClone(contract);renamed.cases[0].legs.reverse();
+ const inventedClose=structuredClone(contract);inventedClose.days[0].cases[0].contract_evidence[1].sample_closes=contract.days[0].cases[0].contract_evidence[0].sample_closes;
+ const missingClose=structuredClone(contract);delete missingClose.days[0].cases[0].contract_evidence[0].sample_closes;
+ const badMinute=structuredClone(contract);badMinute.days[0].cases[0].contract_evidence[0].sample_closes[0].closed_at=day+'T09:19:00+05:30';
+ for(const forged of [swapped,missingContract,missingArchive,renamed,inventedClose,missingClose,badMinute])
+  assert.equal(dockSavedSetupReceiptValid(forged,item,exactReview,day,day),false);
+ assert.equal(dockSavedSetupCaseWitness(badMinute,day,0),null);
+ reviewReply=exactReview;response=contract;await w.run.onclick();assert.equal(w.save.disabled,false);
+ response=swapped;await w.run.onclick();assert.equal(w.save.disabled,true);
+ reviewReply=review;response=receipt;
 
  // Explicit retained source and context use canonical existing request, not fallback.
  w.source.value='upstox_spot';w.source.onchange();assert.equal(w.save.disabled,true);
@@ -142,7 +163,9 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  const premium={...contextReply,scope:'premium_retained_context_entry_conditions',price_source:'upstox_option',option_archive:'upstox_option',contract_dataset_sha256:'d'.repeat(64),premium_contract:{series_id:'e'.repeat(64),metadata_digest:'f'.repeat(64),expiry:'2025-01-03',option_type:'CE',strike:'26000'},
  days:[{...contextReply.days[0],cases:[{...contextReply.days[0].cases[0],state:'premium_condition_matches',samples:contextReply.days[0].cases[0].samples.map(x=>({...x,close:'25',condition_state:'premium_condition_true',retained_contract_close:{series_id:'e'.repeat(64),batch_digest:'a'.repeat(64),close:'25'}}))}]}]};
  response=premium;await w.run.onclick();assert.equal(w.save.disabled,true);
- reviewReply={...review,signal_chart:'prem'};await w.run.onclick();assert.equal(w.save.disabled,false);
+ reviewReply={...exactReview,signal_chart:'prem',cases:[{...exactReview.cases[0],legs:exactReview.cases[0].legs.slice(0,1)}]};
+ premium.cases=[{...premium.cases[0],legs:contract.cases[0].legs.slice(0,1)}];
+ await w.run.onclick();assert.equal(w.save.disabled,false);
  assert.equal(JSON.parse(tables.findLast(t=>t.cols.includes('Exact retained premium close')).rows[0].at(-1)).close,'25');
  reviewReply=review;response={...contextReply,context_start:'2024-12-31'};await w.run.onclick();assert.equal(w.save.disabled,true);
  listReply={items:[{...listed.items[0],secondary_index:'BN'}]};
