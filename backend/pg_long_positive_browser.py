@@ -406,9 +406,15 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
         page.locator("#login [name=password]").fill(FIXTURE_PASSWORD)
         page.locator("#login button").click()
         expect(page.locator("#auth")).to_be_hidden(timeout=15000)
-        if not page.locator("#drawer").is_visible():
-            page.locator("#menubtn").click()
-        page.locator("#quantNavLibrary").click()
+        # Desktop has a fixed visible sidebar; mobile opens the drawer.
+        # Navigate through the actual visible Library control in either.
+        navigation = page.locator("#quantNavLibrary")
+        if not navigation.is_visible():
+            menu = page.locator("#menubtn")
+            expect(menu).to_be_visible()
+            menu.click()
+        expect(navigation).to_be_visible()
+        navigation.click()
         entry = page.locator("#libraryItems article").filter(has_text=BROWSER_LABEL)
         expect(entry).to_be_visible()
         # Coordinator drives actual idle preflight immediately before the
@@ -471,6 +477,7 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
             # applied to the distinct actual browser-started 732-day run.
             verified = _all_stored(workspace,owner,rid,oracle,{"report_sha256":summary["report_sha256"]})
             assert verified == {"trades_verified":OPENS,"charts_verified":OPENS}
+            print("LONG BACKTEST POSITIVE 390PX MOBILE PASS: exact 732-day worker, summary/chart exports, all retained trades/charts independently verified",flush=True)
             desktop = browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900},
                 accept_downloads=True)
             contexts.append(desktop)
