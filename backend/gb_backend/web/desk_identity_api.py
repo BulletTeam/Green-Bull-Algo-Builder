@@ -99,7 +99,8 @@ def _sharing_body(method, body):
     return {k: v.lower() if k in ('prefix', 'recipient') else v for k, v in body.items()}
 
 
-def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False,long_backtest_test_api=None):
+def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False,
+               long_backtest_test_api=None,long_backtest_supervisor_api=None):
     from .private_upstox_status import (PATH as intake_status_path, PRIVATE_DATES_PATH, owner_archive_dates, owner_status)
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -113,9 +114,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if quant_test_build and (not operational or getattr(auth,"market_reader",None) is None or
                             getattr(auth,"live_execution_enabled",False) is not False):
         raise ValueError("Quant Lab browser test needs canonical PostgreSQL and disabled Live execution")
-    from .desk.long_backtest import LongBacktestHttp, PATHS as LONG_PATHS, bounded_response as long_response, job_error
+    from .desk.long_backtest import (LongBacktestHttp, SupervisorLongBacktestHttp,
+        PATHS as LONG_PATHS, bounded_response as long_response, job_error)
     if long_backtest_test_api is not None and (not quant_test_build or type(long_backtest_test_api) is not LongBacktestHttp):
-        raise ValueError("Long Backtest HTTP registration is test-only")
+        raise ValueError("Long Backtest disposable test registration requires Quant Lab test build")
+    if long_backtest_supervisor_api is not None and (
+            long_backtest_test_api is not None or type(long_backtest_supervisor_api) is not SupervisorLongBacktestHttp
+            or not operational or getattr(auth,"market_reader",None) is None):
+        raise ValueError("Long Backtest production registration requires dedicated supervisor and canonical PostgreSQL")
+    # Production registration is independent of the disposable browser-test
+    # admission hook. It does not create or start the historical worker.
+    long_backtest_api=(long_backtest_supervisor_api if long_backtest_supervisor_api is not None
+                       else long_backtest_test_api)
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
@@ -611,7 +621,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/','/api/workspace/alerts/'))) or
-                request.method=='POST' and (path in desk_ai or (long_backtest_test_api is not None and path in LONG_PATHS)))
+                request.method=='POST' and (path in desk_ai or (long_backtest_api is not None and path in LONG_PATHS)))
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
                                  '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
@@ -715,18 +725,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
             if not isinstance(body, dict):
                 raise ValueError('invalid body')
-            if long_backtest_test_api is not None and path in LONG_PATHS:
+            if long_backtest_api is not None and path in LONG_PATHS:
                 if not token:return response({'error':'authentication_required'},401)
                 if not expected:return response({'error':'profile_session_changed'},409)
                 try:
-                    status,result=await run_in_threadpool(long_backtest_test_api.handle,auth,token,path,body)
+                    status,result=await run_in_threadpool(long_backtest_api.handle,auth,token,path,body)
                     return long_response(result,status)
                 except Denied as exc:
                     mapped=job_error(exc.code)
                     if mapped is not None:return mapped
                     raise
-            if long_backtest_test_api is not None and path=='/api/workspace/backtest/report':
-                try:await run_in_threadpool(long_backtest_test_api.reject_legacy,auth,token,body)
+            if long_backtest_api is not None and path=='/api/workspace/backtest/report':
+                try:await run_in_threadpool(long_backtest_api.reject_legacy,auth,token,body)
                 except Denied as exc:
                     mapped=job_error(exc.code)
                     if mapped is not None:return mapped
@@ -864,7 +874,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             return response({'error':'https_required'},403)
         from .desk.quant_lab_shell import quant_lab_preview_document
         from .desk.routes import SECURITY_HEADERS
-        doc,policy=await run_in_threadpool(quant_lab_preview_document,True) if long_backtest_test_api is not None else await run_in_threadpool(quant_lab_preview_document)
+        doc,policy=await run_in_threadpool(quant_lab_preview_document,True) if long_backtest_api is not None else await run_in_threadpool(quant_lab_preview_document)
         return HTMLResponse(doc,headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,
                                          "X-Robots-Tag":"noindex, nofollow"})
 
@@ -886,7 +896,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             routes.extend(Route(p,dispatch,methods=['GET']) for p in (QUANT_STARTUP,QUANT_MARKET,intake_status_path,PRIVATE_DATES_PATH))
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
-            if long_backtest_test_api is not None:routes.extend(Route(p,dispatch,methods=['POST']) for p in sorted(LONG_PATHS))
+            if long_backtest_api is not None:routes.extend(Route(p,dispatch,methods=['POST']) for p in sorted(LONG_PATHS))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
             if broker_portfolio_enabled:routes.append(Route(broker_portfolio_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
