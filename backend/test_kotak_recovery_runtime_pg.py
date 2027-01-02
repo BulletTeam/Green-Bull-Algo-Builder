@@ -13,9 +13,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType,SimpleNamespace
 from unittest.mock import Mock,patch
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from desk_auth import Denied
 from gb_backend.brokers.common import native_execution as native
 from gb_backend.brokers.kotak import kotak_egress, kotak_instruments
@@ -345,6 +348,8 @@ def exercise_kotak_recovery_runtime(pools):
         with patch.object(native,"request",side_effect=wire),patch.object(kotak_egress,"request",side_effect=wire):
             ack=cancel_claimed_kotak_order(auth,owner,run,exit1,account,bound["terms"],cancel_id,
                 session=session,lease=lease,registered_ip="8.8.8.8",mapping=mapping,clock=clock)
+            _denied(lambda:cancel_claimed_kotak_order(auth,owner,run,exit1,account,bound["terms"],cancel_id,
+                session=session,lease=lease,registered_ip="8.8.8.8",mapping=mapping,clock=clock),"kotak_wire_claim_already_consumed")
         with w.workspace(owner) as c:
             record_cancel_outcome(c,owner,exit1,cancel_id,ack)
             assert read_live_run_state(c,owner,run)["pending_bindings"]==[str(exit1)]
@@ -362,42 +367,88 @@ def exercise_kotak_recovery_runtime(pools):
         now[0]=dt.datetime(2026,12,16,10,1,tzinfo=dt.timezone.utc)
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
         exit2,residual_terms,residual_report,residual_claim=reserve_exit(50,2,"GB0123456789ABCDEF13")
-        # Boolean/direct native authorizers cannot extend the entry fence.
+        # The actual core runtime marker cannot be directly inserted for a
+        # foreign account/run or nonexistent claim, even under this owner.
+        with w.workspace(owner) as c:
+            for bad_run,bad_account,bad_claim in ((uuid4(),account,residual_claim),
+                    (run,uuid4(),residual_claim),(run,account,uuid4())):
+                try:
+                    with c.begin_nested():
+                        c.execute(text("""INSERT INTO gb_private.kotak_wire_consumptions
+                            (owner_id,run_id,account_id,attempt_id,claim_id,action,recovery_only,consumed_at)
+                            VALUES(:u,:r,:a,:attempt,:claim,'submit',true,:stamp)"""),
+                            dict(u=owner,r=bad_run,a=bad_account,attempt=exit2,claim=bad_claim,stamp=clock()))
+                    raise AssertionError("foreign/replayed marker accepted")
+                except DBAPIError:pass
+            assert c.execute(text("SELECT count(*) FROM gb_private.kotak_wire_consumptions WHERE owner_id=:u AND attempt_id=:a"),
+                             dict(u=owner,a=exit2)).scalar_one()==0
+        # Generic callbacks cannot extend the session, even with an arbitrary
+        # object/dict that claims recovery. A direct Boolean crossing the 15:30
+        # boundary while its callback runs likewise never reaches transport.
         contract=native.native_contract("kotak",canonical,mapping)
         direct=native.NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
             kotak_account_proof=lambda *args:True,authorize=lambda *args:True,clock=clock)
         pre_posts=list(posts)
+        forged=dict(authority="recovery",claim_id="anything",broker_whitelist_verified=True,
+                    operator_approved=True,permit_until=(clock()+dt.timedelta(minutes=1)).isoformat())
+        class FakePermit:
+            def consume(self,*args):return True
         with patch.object(native,"request",side_effect=AssertionError("invalid permit reached fake wire")) as denied_wire:
-            _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            for proof in (True,False,None,forged,FakePermit()):
+                direct.authorize=lambda *args:proof
+                _native_denied(lambda:direct.submit(residual_terms,contract),"outside_regular_session")
             _native_denied(lambda:direct._permit("submit",residual_terms,dict(contract,expiry=day)),"outside_regular_session")
             alternate=native.NativeExecution("dhan",session,"synthetic_account",token="fake-token",
                 authorize=lambda *args:True,clock=clock)
             _native_denied(lambda:alternate._permit("submit",residual_terms,contract),"outside_regular_session")
-            later=now[0]
-            try:
-                now[0]=dt.datetime(2026,12,16,10,15,tzinfo=dt.timezone.utc)
-                _native_denied(lambda:direct._permit("submit",residual_terms,contract),"outside_regular_session")
-            finally:now[0]=later
-            for proof in (False,None,dict(authority="recovery")):
-                direct.authorize=lambda *args:proof
-                _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
-            cert=dict(authority="recovery",claim_id=residual_claim,broker_whitelist_verified=True,
-                      operator_approved=True,permit_until=(clock()+dt.timedelta(minutes=1)).isoformat())
-            for bad_account,bad_terms,bad_cert in (
-                ("foreign",residual_terms,cert),
-                (ucc,dict(residual_terms,quantity=100),cert),
-                (ucc,residual_terms,dict(cert,permit_until=clock().isoformat()))):
-                permit=native._RecoveryWirePermit(bad_cert,bad_account,"submit",bad_terms,contract,None)
-                direct.authorize=lambda *args:permit
-                _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
-            permit=native._RecoveryWirePermit(cert,ucc,"submit",residual_terms,contract,None)
-            # Consume once without sending: replay may never reach wire.
-            assert permit.consume(ucc,"submit",residual_terms,contract,None,clock())
-            direct.authorize=lambda *args:permit
-            _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            before=dt.datetime(2026,12,16,9,59,59,tzinfo=dt.timezone.utc)
+            after=before+dt.timedelta(seconds=2)
+            direct.clock=iter((before,after)).__next__;direct.authorize=lambda *args:True
+            _native_denied(lambda:direct._permit("submit",residual_terms,contract),"outside_regular_session")
             denied_wire.assert_not_called()
         assert posts==pre_posts
-        residual_oid=submit(exit2,residual_terms,residual_report,residual_claim)
+        # A fake callable with spoofed bound-method attributes does not become
+        # a host runtime, even while actual durable scope exists.
+        def direct_send():
+            return submit_claimed_kotak_order(auth,owner,run,exit2,account,residual_terms,residual_report,residual_claim,
+                 session=session,lease=lease,registered_ip="8.8.8.8",clock=clock)
+        real_cert=auth.certify_kotak_live_attempt
+        class Spoof:
+            __self__=rt
+            __func__=kotak_runtime.KotakExecutorRuntime.certify
+            def __call__(self,**kw):return dict(forged,claim_id=residual_claim)
+        auth.certify_kotak_live_attempt=Spoof()
+        with patch.object(native,"request",side_effect=AssertionError("forged host reached wire")) as denied_wire:
+            _native_denied(direct_send,"outside_regular_session")
+            denied_wire.assert_not_called()
+        auth.certify_kotak_live_attempt=real_cert
+        # Two independent genuine workspace transactions attempt the same
+        # already committed claim before any outcome is persisted. One actual
+        # marker wins and one loses; fake transport sees exactly one POST.
+        ready=Barrier(2)
+        def race_send():
+            ready.wait(timeout=5)
+            try:return ("ack",direct_send())
+            except Denied as exc:return ("denied",str(exc))
+        with patch.object(native,"request",side_effect=wire),patch.object(kotak_egress,"request",side_effect=wire):
+            with ThreadPoolExecutor(max_workers=2) as runners:
+                tasks=[runners.submit(race_send) for _ in range(2)]
+                replies=[task.result(timeout=15) for task in tasks]
+            assert sorted(kind for kind,_ in replies)==["ack","denied"],replies
+            assert next(value for kind,value in replies if kind=="denied")=="kotak_wire_claim_already_consumed"
+            ack=next(value for kind,value in replies if kind=="ack")
+            residual_oid=ack["order_id"]
+            assert len(posts)==len(pre_posts)+1
+            # No outcome yet: process restart cannot resend consumed claim.
+            rt.close();rt,session,lease=new_runtime()
+            _denied(direct_send,"kotak_wire_claim_already_consumed")
+            assert len(posts)==len(pre_posts)+1
+        with w.workspace(owner) as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private.kotak_wire_consumptions WHERE owner_id=:u AND attempt_id=:a AND action='submit'"),
+                             dict(u=owner,a=exit2)).scalar_one()==1
+            record_dispatch_outcome(c,owner,exit2,residual_claim,ack)
+        with w.workspace(uuid4()) as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private.kotak_wire_consumptions WHERE owner_id=:u"),dict(u=owner)).scalar_one()==0
         fill(residual_oid,"complete",50);observe(exit2,residual_terms,residual_oid)
         with w.workspace(owner) as c:
             state=read_live_run_state(c,owner,run)
@@ -409,6 +460,8 @@ def exercise_kotak_recovery_runtime(pools):
             assert read_live_run_state(c,owner,run)["checkpoint_status"]=="stopped"
             assert c.execute(text("SELECT reason FROM gb_private.kotak_recovery_grant_terminal WHERE owner_id=:u AND run_id=:r"),
                              dict(u=owner,r=run)).scalar_one()=="verified_flat"
+            assert c.execute(text("SELECT count(*) FROM gb_private.kotak_wire_consumptions WHERE owner_id=:u AND run_id=:r"),
+                             dict(u=owner,r=run)).scalar_one()==4
             assert c.execute(text("SELECT count(*) FROM gb_private.kotak_recovery_flat_evidence WHERE owner_id=:u AND run_id=:r"),
                              dict(u=owner,r=run)).scalar_one()==1
         assert posts==[("place",entry_terms["reference"],"B",100),("place",exit_terms["reference"],"S",100),
@@ -416,4 +469,4 @@ def exercise_kotak_recovery_runtime(pools):
         for s in all_sessions:s.request.assert_not_called()
         rt.close()
     print("KOTAK EXIT RECOVERY RUNTIME PG PASS: exact grant/horizon, expired entry no send, durable restart, "
-          "actual fake native emergency residual/cancel, late fill 100→50, 15:31 recovery only, independent broker-flat proof",flush=True)
+          "actual fake native emergency residual/cancel, late fill 100→50, 15:31 recovery only, durable one-wire concurrent/restart fence, independent broker-flat proof",flush=True)

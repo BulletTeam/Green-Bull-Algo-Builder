@@ -166,6 +166,8 @@ class KotakClaimedTransportTests(unittest.TestCase):
 
         def query(_c,sql,/,**p):
             self.assertEqual(p["u"],owner)
+            if "kotak_wire_consumptions" in sql:
+                return SimpleNamespace(scalar=lambda:p["claim"])
             if "broker_dispatch_claims" in sql:
                 self.assertIn("o.outcome IS NULL",sql)
                 return SimpleNamespace(scalar=lambda:now if p["claim"]==claim else None)
@@ -298,7 +300,7 @@ class KotakCancellationRecoveryTests(unittest.TestCase):
             (pg_order_lifecycle,"read_live_run_state",{"pending_bindings":[str(self.attempt)]}),
             (pg_order_lifecycle,"read_live_attempt",dict(run_id=self.run,account_id=self.account,
                 terms=self.terms,contract=self.canonical)),
-            (kotak,"q",SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:
+            (kotak,"q",SimpleNamespace(scalar=lambda:self.claim,mappings=lambda:SimpleNamespace(first=lambda:
                 dict(canonical_account_id="UCC1",envelope=b"fixture-envelope")))),
             (kotak,"decrypt_token","fixture-consumer"),
         ):

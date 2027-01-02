@@ -265,6 +265,45 @@ def _final_kotak_permit(proof,now,authority):
         return False
 
 
+def _host_kotak_wire_time(now,terms,contract,*,recovery,trusted_recovery):
+    """Pure time fence, not a capability or callback/mutation factory."""
+    from datetime import datetime,date
+    from gb_backend.execution.kotak_readiness import IST
+    if not isinstance(now,datetime) or now.utcoffset() is None:return False
+    local=now.astimezone(IST);minute=local.hour*60+local.minute
+    if local.weekday()>=5 or local.date().isoformat()!=terms.get("session_day"):return False
+    if 555<=minute<930:return True
+    if (not recovery or not trusted_recovery or not 930<=minute<945
+            or contract.get("provider")!="kotak" or terms.get("exchange")!="NSE"):return False
+    try:return date.fromisoformat(contract["expiry"])>local.date()
+    except (KeyError,TypeError,ValueError):return False
+
+
+def _trusted_kotak_runtime_certifier(auth,certify):
+    """Extension needs the actual host runtime, never a supplied callback proof."""
+    from types import MethodType
+    from gb_backend.execution.kotak_runtime import KotakExecutorRuntime
+    runtime=getattr(certify,"__self__",None)
+    return (isinstance(certify,MethodType) and type(runtime) is KotakExecutorRuntime and runtime.auth is auth
+        and getattr(certify,"__func__",None) is KotakExecutorRuntime.certify)
+
+
+def _consume_kotak_wire(c,auth,certify,owner,run_id,attempt_id,account,claim_id,action,recovery,stamp):
+    """Atomic append-only fence under the existing owner advisory transaction.
+
+    Any error or process loss before/after wire remains ambiguous. Never retry
+    this claim: a marker only says the one transport opportunity was consumed.
+    """
+    if _trusted_kotak_runtime_certifier(auth,certify):
+        certify.__self__.check_bound_grant(c,owner,run_id,entry_action=not recovery,recovery_action=recovery)
+    got=q(c,"""INSERT INTO gb_private.kotak_wire_consumptions
+        (owner_id,run_id,account_id,attempt_id,claim_id,action,recovery_only,consumed_at)
+        VALUES(:u,:r,:a,:attempt,:claim,:action,:recovery,:stamp)
+        ON CONFLICT DO NOTHING RETURNING claim_id""",u=owner,r=run_id,a=account,
+        attempt=attempt_id,claim=claim_id,action=action,recovery=recovery,stamp=stamp).scalar()
+    if got!=claim_id:raise Denied("kotak_wire_claim_already_consumed")
+
+
 def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report,claim_id,*,
                                session,lease,registered_ip,clock):
     """Host-only transport for a newly claimed, separately certified Kotak order.
@@ -278,7 +317,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     from decimal import Decimal,InvalidOperation
     from hmac import compare_digest
     from uuid import UUID
-    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract,_RecoveryWirePermit
+    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
     from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,recheck_bound_account_egress
     from gb_backend.execution.live_dispatch import live_runtime_available
     from gb_backend.execution.live_reconciliation import _active_execution_provider
@@ -322,7 +361,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
         return (kotak_broker_evidence_fresh(report,now)
                 and report.get("session_day")==terms["session_day"])
 
-    def binding():
+    def binding(consume=False):
         now=clock()
         if not fresh(now):raise Denied("kotak_execution_evidence_stale")
         with auth.paper_worker_workspace(owner) as c:
@@ -349,6 +388,9 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
                     emergency is not False and not (emergency is True and recovery)):
                 raise Denied("kotak_execution_risk_changed")
             ucc,envelope=_saved_execution_identity(c,owner,account)
+            if consume:
+                _consume_kotak_wire(c,auth,certify,owner,run_id,attempt_id,account,claim_id,
+                    "submit",report.get("recovery_only") is True,clock())
             return ucc,envelope,deepcopy(attempt["contract"])
 
     ucc,envelope,canonical=binding()
@@ -385,12 +427,33 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
                 or not _final_kotak_permit(certified,clock(),"recovery" if report.get("recovery_only") is True else "entry")):
             return False
         used=True
-        if report.get("recovery_only") is True:
-            return _RecoveryWirePermit(certified,ucc,action,requested,option,order_id)
-        return True
+        return certified
 
-    adapter=NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
-        kotak_account_proof=verify,authorize=permit,clock=clock)
+    # The extended path exists only in this trusted workspace closure. It
+    # invokes the actual owner/run/claim/risk/egress certificate; the generic
+    # NativeExecution constructor/authorize callback can never obtain it.
+    class HostClaimedKotakOrder(NativeExecution):
+        def _permit(self,action,requested,option,order_id=None):
+            recovery=report.get("recovery_only") is True
+            trusted=_trusted_kotak_runtime_certifier(auth,certify)
+            stamp=clock()
+            if not _host_kotak_wire_time(stamp,requested,option,recovery=recovery,trusted_recovery=trusted):
+                raise NeoError("outside_regular_session")
+            proof=permit(self.provider,self.account,action,requested,option,order_id,stamp)
+            final=clock()
+            authority="recovery" if recovery else "entry"
+            if (not _host_kotak_wire_time(final,requested,option,recovery=recovery,trusted_recovery=trusted)
+                    or not fresh(final) or not _final_kotak_permit(proof,final,authority)):
+                raise NeoError("native_mutation_not_authorized")
+            if binding(consume=True)!=(ucc,envelope,canonical):
+                raise NeoError("native_mutation_not_authorized")
+            final=clock()
+            if (not _host_kotak_wire_time(final,requested,option,recovery=recovery,trusted_recovery=trusted)
+                    or not fresh(final) or not _final_kotak_permit(proof,final,authority)):
+                raise NeoError("native_mutation_not_authorized")
+
+    adapter=HostClaimedKotakOrder("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
+        kotak_account_proof=verify,clock=clock)
     return adapter.submit(terms,contract)
 
 
@@ -414,7 +477,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
     from copy import deepcopy
     from datetime import datetime
     from uuid import UUID
-    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract,_RecoveryWirePermit
+    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
     from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,recheck_bound_account_egress
     from gb_backend.execution.live_dispatch import live_runtime_available
     from gb_backend.execution.live_reconciliation import _active_execution_provider
@@ -437,7 +500,8 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
             or mapping.get("master_day")!=day):
         raise Denied("kotak_cancel_binding_unverified")
 
-    def binding():
+    consumed_observation=[None]
+    def binding(consume=False):
         now=clock()
         if (not isinstance(now,datetime) or now.utcoffset() is None or now.astimezone(IST).date().isoformat()!=day):
             raise Denied("kotak_execution_evidence_stale")
@@ -464,6 +528,12 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
                     or type(observed.get("remaining_quantity")) is not int or observed["remaining_quantity"]<=0):
                 raise Denied("kotak_cancel_binding_unverified")
             ucc,envelope=_saved_execution_identity(c,owner,account)
+            if consume:
+                if _trusted_kotak_runtime_certifier(auth,certify):
+                    try:consumed_observation[0]=datetime.fromisoformat(observed["observed_at"])
+                    except (KeyError,TypeError,ValueError):raise Denied("cancel_observation_stale") from None
+                    if consumed_observation[0].utcoffset() is None:raise Denied("cancel_observation_stale")
+                _consume_kotak_wire(c,auth,certify,owner,run_id,attempt_id,account,claim_id,"cancel",True,clock())
             return ucc,envelope,deepcopy(attempt["contract"]),deepcopy(claim)
 
     original=binding()
@@ -493,10 +563,31 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
                 or binding()!=original or not _final_kotak_permit(proof,clock(),"recovery")):
             return False
         used=True
-        return _RecoveryWirePermit(proof,ucc,action,requested,option,oid)
+        return proof
 
-    adapter=NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
-        kotak_account_proof=verify,authorize=permit,clock=clock)
+    class HostClaimedKotakCancellation(NativeExecution):
+        def _permit(self,action,requested,option,oid=None):
+            trusted=_trusted_kotak_runtime_certifier(auth,certify)
+            stamp=clock()
+            if not _host_kotak_wire_time(stamp,requested,option,recovery=True,trusted_recovery=trusted):
+                raise NeoError("outside_regular_session")
+            proof=permit(self.provider,self.account,action,requested,option,oid,stamp)
+            final=clock()
+            if (not _host_kotak_wire_time(final,requested,option,recovery=True,trusted_recovery=trusted)
+                    or not _final_kotak_permit(proof,final,"recovery")):
+                raise NeoError("native_mutation_not_authorized")
+            if binding(consume=True)!=original:raise NeoError("native_mutation_not_authorized")
+            final=clock()
+            observed_stamp=consumed_observation[0]
+            claim_stamp=datetime.fromisoformat(original[3]["claimed_at"])
+            if (not _host_kotak_wire_time(final,requested,option,recovery=True,trusted_recovery=trusted)
+                    or not 0<=(final-claim_stamp).total_seconds()<=5
+                    or trusted and (observed_stamp is None or not 0<=(final-observed_stamp).total_seconds()<=5)
+                    or not _final_kotak_permit(proof,final,"recovery")):
+                raise NeoError("native_mutation_not_authorized")
+
+    adapter=HostClaimedKotakCancellation("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
+        kotak_account_proof=verify,clock=clock)
     return adapter.cancel(bound_terms,contract,order_id)
 
 

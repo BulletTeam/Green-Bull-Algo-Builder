@@ -401,7 +401,7 @@ def exercise_core_105_observation_upgrade(engine):
             # Prove current head preserves this exact 105 → 106 witness;
             # the dedicated chart history upgrade checks the new 107 scope.
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_114"
+            assert migrate(c,"core")=="core_115"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert read_live_run_state(c,owner,run)==before
