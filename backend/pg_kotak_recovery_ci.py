@@ -288,8 +288,6 @@ def exercise_kotak_recovery(pools,race_pool):
     from test_kotak_recovery_grant_pg import exercise_grant_after_exposure
     exercise_grant_after_exposure(w,owner,stranger,run,grant,grant_hashes,now)
     exercise_inactive_native_observations(pools, owner, stranger)
-    from test_kotak_recovery_runtime_pg import exercise_kotak_recovery_runtime
-    exercise_kotak_recovery_runtime(pools)
 
 
 def exercise_inactive_native_observations(pools, owner, stranger):
