@@ -1,6 +1,8 @@
 """Read-before-fetch exact shared/private spot and bounded scheduler fixtures."""
 from contextlib import nullcontext
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
+import json
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -112,3 +114,178 @@ class AutoSpotTests(TestCase):
             dict(instrument="BN",day="2026-12-14",state="shared_out_of_session"),
             dict(instrument="BN",day="2026-12-13",state="partial"),
             dict(instrument="BN",day="2026-12-11",state="partial")])
+
+
+class AutomaticSpotBacklogTests(TestCase):
+    def setUp(self):
+        self.identity=Mock()
+        self.state=Path("/private-spot-test-state")
+        self.value=None
+
+    def load_cursor(self,path):
+        if self.value is None:
+            raise FileNotFoundError
+        return json.dumps(self.value).encode()
+
+    def save_cursor(self,path,value):
+        self.assertEqual(path,self.state)
+        self.value=value
+
+    def run_cycle(self,assess,fetch,**kw):
+        args=dict(now=NOW,lookback=1,limit=4,instruments=["BN"],
+                  backlog_first=auto.BACKLOG_START,state=self.state,fetch_one=fetch)
+        args.update(kw)
+        with (patch.object(auto,"_role",return_value="owner"),
+              patch.object(auto,"_binding",return_value=(ACCOUNT,"UCC",PIN[1],"fixture")),
+              patch.object(auto,"assess",side_effect=assess),
+              patch.object(auto,"read_private",side_effect=self.load_cursor),
+              patch.object(auto,"save",side_effect=self.save_cursor)):
+            return auto.run(self.identity,OWNER,**args)
+
+    def test_nearest_historical_gap_automatically_reserved_even_with_recent_gaps(self):
+        fetch=Mock(return_value={"state":"stored"})
+        report=self.run_cycle(lambda *_:("missing",GRID),fetch,
+                              instruments=["BN","FIN","N50","SEN"])
+        self.assertEqual(report["attempted"],4)
+        self.assertEqual(report["backlog_attempted"],2)
+        self.assertEqual([(call.args[2],call.args[3]) for call in fetch.call_args_list],
+                         [("BN","2026-12-14"),("FIN","2026-12-14"),
+                          ("BN","2026-12-13"),("FIN","2026-12-13")])
+        self.assertEqual((self.value["next_day"],self.value["next_code"]),("2026-12-13",2))
+        self.assertEqual(self.value["scope"]["account"],str(ACCOUNT))
+        self.assertEqual(self.value["scope"]["first"],"2024-10-01")
+        self.assertEqual(self.value["scope"]["order"],"newest_first")
+        self.assertNotIn("fixture",str(self.value))
+        for call in fetch.call_args_list:
+            self.assertEqual(call.kwargs["pin"],PIN)
+            self.assertTrue(call.kwargs["resume"])
+            self.assertEqual(call.kwargs["expected_review"],GRID)
+        self.assertFalse(report["coverage_verified"])
+
+    def test_unknown_dates_wrap_and_get_rechecked_after_calendar_review(self):
+        first=date(2026,12,12)
+        def initial(_,owner,pin,code,day,now):
+            return ("legacy_complete",GRID) if day==DAY else ("calendar_unknown",None)
+        fetch=Mock(return_value={"state":"stored"})
+        report=self.run_cycle(initial,fetch,backlog_first=first)
+        self.assertEqual((report["backlog_checked"],report["backlog_wraps"]),(2,1))
+        self.assertEqual(self.value["next_day"],"2026-12-13")
+        fetch.assert_not_called()
+        def reviewed(_,owner,pin,code,day,now):
+            return ("missing",GRID) if day==first else ("legacy_complete",GRID)
+        report=self.run_cycle(reviewed,fetch,backlog_first=first)
+        self.assertEqual(report["backlog_attempted"],1)
+        fetch.assert_called_once_with(self.identity,OWNER,"BN",first.isoformat(),pin=PIN,
+                                      resume=True,today=NOW.date(),expected_review=GRID)
+        self.assertFalse(report["coverage_verified"])
+
+    def test_empty_or_partial_sources_do_not_claim_complete_and_bound_checks(self):
+        def assess(_,owner,pin,code,day,now):
+            if day==DAY:
+                return "shared_complete",GRID
+            return "partial",GRID
+        f=Mock()
+        r=self.run_cycle(assess,f)
+        self.assertEqual(r["backlog_checked"],auto.MAX_BACKLOG_CHECKS)
+        self.assertEqual(r["state"],"spot_gap_repair_required")
+        self.assertEqual(len(r["repair_blockers"]),auto.MAX_BACKLOG_CHECKS)
+        self.assertFalse(r["coverage_verified"])
+        self.assertEqual(self.value["next_day"],
+                         (DAY-timedelta(days=1+auto.MAX_BACKLOG_CHECKS)).isoformat())
+        f.assert_not_called()
+
+    def test_durable_resume_and_inclusive_lower_bound(self):
+        f=Mock(return_value={"state":"stored"})
+        self.run_cycle(lambda *_:("missing",GRID),f,instruments=["BN","FIN","N50","SEN"])
+        f.reset_mock()
+        self.run_cycle(lambda *_:("missing",GRID),f,instruments=["BN","FIN","N50","SEN"])
+        self.assertEqual([(call.args[2],call.args[3]) for call in f.call_args_list[-2:]],
+                         [("N50","2026-12-13"),("SEN","2026-12-13")])
+        self.assertEqual((self.value["next_day"],self.value["next_code"]),("2026-12-12",0))
+        self.value=dict(scope=auto._backlog_scope(OWNER,ACCOUNT,auto.BACKLOG_START,("BN",)),
+                        next_day="2024-10-01",next_code=0)
+        f.reset_mock()
+        r=self.run_cycle(lambda *_:("missing",GRID),f)
+        self.assertEqual(f.call_args_list[-1].args[3],"2024-10-01")
+        self.assertEqual(r["backlog_wraps"],1)
+        self.assertEqual(self.value["next_day"],"2026-12-13")
+
+    def test_provider_failure_stops_without_cursor_advance(self):
+        f=Mock(return_value={"state":"provider_unavailable"})
+        def assess(_,owner,pin,code,day,now):
+            return ("private_complete",GRID) if day==DAY else ("missing",GRID)
+        r=self.run_cycle(assess,f)
+        self.assertEqual(r["state"],"provider_unavailable")
+        self.assertEqual(r["attempted"],1)
+        self.assertIsNone(self.value)
+        f.assert_called_once()
+        self.assertFalse(r["coverage_verified"])
+
+    def test_review_change_no_fetch_and_preview_no_cursor_write(self):
+        old=DAY-timedelta(days=1)
+        def assess(_,owner,pin,code,day,now):
+            return ("missing",GRID) if day==old else ("private_complete",GRID)
+        f=Mock()
+        self.run_cycle(assess,f,preview=True)
+        self.assertIsNone(self.value)
+        f.assert_not_called()
+        counts={}
+        def racing(_,owner,pin,code,day,now):
+            if day!=old:
+                return "private_complete",GRID
+            counts[day]=counts.get(day,0)+1
+            return "missing",GRID if counts[day]==1 else ("9"*64,GRID[1])
+        r=self.run_cycle(racing,f)
+        self.assertEqual(r["attempted"],0)
+        self.assertEqual(r["receipts"][0]["state"],"calendar_changed")
+        f.assert_not_called()
+        self.assertFalse(r["coverage_verified"])
+
+    def test_owner_account_scope_change_restarts_not_skips(self):
+        self.value=dict(scope=auto._backlog_scope(uuid4(),uuid4(),auto.BACKLOG_START,("BN",)),
+                        next_day="2026-12-01",next_code=0)
+        f=Mock(return_value={"state":"already_stored"})
+        r=self.run_cycle(lambda *_:("missing",GRID),f)
+        self.assertEqual(f.call_args_list[1].args[3],"2026-12-13")
+        self.assertEqual(r["backlog_attempted"],3)
+        self.assertEqual(self.value["scope"]["owner"],str(OWNER))
+
+    def test_guard_and_deadline_before_provider_or_cursor(self):
+        f=Mock()
+        with patch.object(auto,"_binding") as binding:
+            r=auto.run(self.identity,OWNER,now=NOW,backlog_first=auto.BACKLOG_START,
+                       state=self.state,guard=lambda:"low_storage",fetch_one=f)
+            self.assertEqual(r["state"],"low_storage")
+            binding.assert_not_called()
+        f.assert_not_called()
+        self.assertIsNone(self.value)
+        with patch.object(auto,"_binding") as binding:
+            ticks=iter((0,86))
+            r=auto.run(self.identity,OWNER,now=NOW,backlog_first=auto.BACKLOG_START,
+                       state=self.state,clock=lambda:next(ticks),fetch_one=f)
+            self.assertEqual(r["state"],"deadline_reached")
+            binding.assert_not_called()
+
+
+class LegacySpotDedupTests(TestCase):
+    def test_exact_legacy_grid_skips_duplicate_but_no_source_union(self):
+        reader=Mock(service="reader")
+        c=Mock()
+        reader.transaction.return_value=nullcontext(c)
+        lo,_=wall_bounds(DAY,DAY)
+        proof=dict(status="open",source_review={"fetched_at":NOW.isoformat()},
+                   spans=GRID[1],evidence_digest=GRID[0])
+        with (patch.object(auto,"calendar_rows",return_value={}),
+              patch.object(auto,"reviewed_calendar_day",return_value=proof)):
+            c.execute.return_value.scalars.return_value.all.side_effect=[[],[lo+555,lo+556]]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("legacy_complete",GRID))
+            self.assertEqual(c.execute.call_args.args[1]["source"],"legacy_gb_spot")
+            c.reset_mock()
+            c.execute.return_value.scalars.return_value.all.side_effect=[[lo+555],[lo+556]]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("partial",GRID))
+            self.assertEqual(c.execute.call_count,1)
+            c.reset_mock()
+            c.execute.return_value.scalars.return_value.all.side_effect=[[],[lo+555]]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("partial",GRID))
+            c.execute.return_value.scalars.return_value.all.side_effect=[[],[lo+555,lo+555]]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("shared_ambiguous",None))

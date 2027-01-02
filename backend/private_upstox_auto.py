@@ -38,6 +38,7 @@ COUNTS = {
     "attempted", "missing", "processed_symbols", "empty_symbols", "fetched",
     "eligible", "stale", "unknown", "candidate_days", "minutes_stored",
     "already_stored", "full_days", "reviewed_days", "repair_blockers",
+    "backlog_checked", "backlog_eligible", "backlog_attempted", "backlog_wraps",
 }
 
 
@@ -53,7 +54,9 @@ def commands(owner, vault, data, state, scheduler_home):
     common = ["--owner", str(owner), "--directory", str(vault)]
     return (
         ("spot", [sys.executable, str(BASE/"private_upstox_auto_spot.py"), *common,
-                  "--port", "5433", "--lookback", "14", "--limit", "4"], 95),
+                  "--port", "5433", "--lookback", "14", "--limit", "4",
+                  "--backlog-first", "2024-10-01", "--state-directory", str(state/"spot"),
+                  "--pg-data-directory", str(data), "--scheduler-home", str(scheduler_home)], 95),
         ("options", [sys.executable, str(BASE/"private_upstox_auto_options.py"), *common,
                      "--port", "5433", "--pg-data-directory", str(data),
                      "--state-directory", str(state/"options"), "--scheduler-home", str(scheduler_home),

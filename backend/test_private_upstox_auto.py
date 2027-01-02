@@ -22,6 +22,9 @@ class AutoScheduleTests(unittest.TestCase):
             self.assertEqual(len(calls),3)
             self.assertTrue(all(0<timeout<=150 for _,timeout in calls))
             self.assertTrue(calls[0][0][1].endswith("private_upstox_auto_spot.py"))
+            self.assertIn("--backlog-first",calls[0][0])
+            self.assertEqual(calls[0][0][calls[0][0].index("--backlog-first")+1],"2024-10-01")
+            self.assertEqual(calls[0][0][calls[0][0].index("--state-directory")+1],str(root/"state"/"spot"))
             self.assertTrue(calls[1][0][1].endswith("private_upstox_auto_options.py"))
             self.assertTrue(calls[2][0][1].endswith("auto_private_upstox_equity.py"))
             self.assertLessEqual(sum(timeout for _,timeout in calls),330)
@@ -51,6 +54,10 @@ class AutoScheduleTests(unittest.TestCase):
                 self.assertEqual(r["state"],"already_running")
             finally:
                 os.close(fd)
+
+    def test_backlog_receipt_counts_preserved(self):
+        r=auto.safe_receipt(b'{"state":"completed_bounded_cycle","backlog_checked":16,"backlog_eligible":2,"backlog_attempted":2,"backlog_wraps":1}',0)
+        self.assertEqual(r["counts"],dict(backlog_checked=16,backlog_eligible=2,backlog_attempted=2,backlog_wraps=1))
 
     def test_receipts_redact_arbitrary_fields_and_malformed_data(self):
         self.assertEqual(auto.safe_receipt(b"not json",1)["state"],"phase_receipt_invalid")
