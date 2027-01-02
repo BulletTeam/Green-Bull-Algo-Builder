@@ -2051,6 +2051,14 @@ def main():
         # reviewed synthetic session, after all exact earlier count assertions.
         from test_private_upstox_active import exercise_active_archive
         exercise_active_archive(pools,archive_owner,archive_stranger)
+        # One actual independent workspace session proves the route lock
+        # fences concurrent trusted private batch publication.
+        from test_private_upstox_manifest import exercise_private_manifest
+        manifest_race_pool=RuntimePool("workspace",pw["workspace"],port=port,pool_size=2)
+        try:
+            exercise_private_manifest(dict(pools,workspace=manifest_race_pool),archive_owner,archive_stranger)
+        finally:
+            manifest_race_pool.dispose()
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

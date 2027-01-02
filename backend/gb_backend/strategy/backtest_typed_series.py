@@ -24,6 +24,7 @@ _WALL_EPOCH = datetime(1970, 1, 1, tzinfo=_IST)
 _FRAME_ROWS = 2048
 _DTYPES = (np.dtype("int64"),) + (np.dtype("float64"),) * 6
 _MAX_EXACT_FLOAT_INT = 2**53
+_PRIVATE_PROVIDER = "private_provider_exact"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,11 +93,14 @@ class TypedOptionSeriesSink:
     """
     def __init__(self, windows, reviewed_days, *, max_rows, max_series,
                  max_source_payload_bytes, max_typed_payload_bytes,
-                 max_series_rows, frame_rows=_FRAME_ROWS):
+                 max_series_rows, frame_rows=_FRAME_ROWS, source_family=None):
         if (not all(_positive(n) for n in
                     (max_rows, max_typed_payload_bytes, max_series_rows, frame_rows))
                 or frame_rows > _FRAME_ROWS or max_series_rows > max_rows):
             raise ValueError("invalid typed option storage budgets")
+        if source_family is not None and (type(source_family) is not str or source_family != _PRIVATE_PROVIDER):
+            raise ValueError("unsupported typed source family")
+        self._source_family = source_family
         windows, reviewed_days = tuple(windows), frozenset(reviewed_days)
         self._source = CanonicalOptionFragments(
             windows, reviewed_days, max_rows=max_rows, max_series=max_series,
@@ -224,12 +228,28 @@ class TypedOptionSeriesSink:
                     or type(contracts) is not list
                     or not contracts):
                 raise ValueError("invalid typed option model metadata")
+            if self._source_family is None:
+                if scope.get("source_family") is not None:
+                    raise ValueError("private source requires explicit typed source family")
+            else:
+                from gb_backend.database.reference_plans import hash_text
+                if (scope.get("source_family") != self._source_family or
+                        scope.get("spot_source") != "owner_private_upstox" or
+                        coverage.get("source_policy") != "owner_private_upstox_manifest"):
+                    raise ValueError("private typed source family mismatch")
+                hash_text(coverage.get("private_manifest_sha256"))
+                hash_text(coverage.get("full_calendar_sha256"))
             retained = set(info["retained_series"])
             descriptors = []
             previous = None
             seen = set()
             for contract in contracts:
-                verify_identity(contract)
+                if self._source_family is None:
+                    verify_identity(contract)
+                else:
+                    from gb_backend.database.private_upstox_archive import _verified_option
+                    if (_verified_option(contract)["metadata"]["selection"] != self._source_family):
+                        raise ValueError("private typed contract family mismatch")
                 identity = contract["series_id"]
                 if (identity not in retained or identity in seen or
                         contract["archive"] != "upstox_option" or
