@@ -1,7 +1,8 @@
 """Authenticated, bounded long saved Backtest HTTP contract.
 
-Registration is a separate test-only hook until worker and capacity admission
-are verified. No HTTP caller supplies an owner, lease, policy, source hash or
+Registration has separate disposable-test and dedicated production-supervisor
+paths. Both require worker/capacity admission; confirmed data coverage still
+comes only from the exact worker result. No HTTP caller supplies an owner, lease, policy, source hash or
 engine authority. Start queues work; it never evaluates or imports data.
 """
 from datetime import date,datetime,timedelta
@@ -220,3 +221,16 @@ class LongBacktestHttp:
             if action=="trade-page":return 200,views.read_result_trade_page(c,owner,rid,body["page_ordinal"])
             if action=="chart":return 200,read_paged_chart(c,owner,rid,body["trade_index"],body["leg_index"])
         raise ValueError("invalid long Backtest operation")
+
+
+class SupervisorLongBacktestHttp(LongBacktestHttp):
+    """Production registration accepts only the dedicated local readiness link.
+
+    With no verified live supervisor the existing capability returns an
+    explicit unavailable reason, and start/retry cannot queue work. No test
+    injection or historical worker bootstrap occurs in the Web process.
+    """
+
+    def __init__(self, socket_path, port):
+        from gb_backend.strategy.long_backtest_supervisor_link import SupervisorReadiness
+        super().__init__(SupervisorReadiness(socket_path, port))
