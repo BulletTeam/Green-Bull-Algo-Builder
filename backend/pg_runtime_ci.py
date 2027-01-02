@@ -2043,6 +2043,10 @@ def main():
             exercise_kotak_recovery_runtime(dict(pools,workspace=wire_race_pool))
         finally:
             wire_race_pool.dispose()
+        # Active archive witness uses its own disposable account route and
+        # reviewed synthetic session, after all exact earlier count assertions.
+        from test_private_upstox_active import exercise_active_archive
+        exercise_active_archive(pools,archive_owner,archive_stranger)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
