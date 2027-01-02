@@ -599,7 +599,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
                          '/api/workspace/charts/stress-bundle',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight','/api/workspace/trading/live-preflight',
-                         '/api/workspace/trading/paper/stop',
+                         '/api/workspace/trading/paper/stop','/api/workspace/trading/interrupt',
                          '/api/workspace/instrument/research','/api/workspace/research','/api/workspace/charts/stress-replay',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',

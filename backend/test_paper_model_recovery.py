@@ -85,3 +85,75 @@ const text=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(text).join(' 
 """
         p=subprocess.run(["node"],input=fixture+"\n"+source+"\n"+check,text=True,capture_output=True,timeout=15)
         self.assertEqual(p.returncode,0,p.stderr)
+
+
+    @unittest.skipUnless(shutil.which("node"),"Node required")
+    def test_expired_paper_release_requires_owner_confirmation_and_exact_version(self):
+        path=Path(__file__).parent/"gb_backend/web/desk/quant_lab_shell.py"
+        source=next(ast.literal_eval(n.value) for n in ast.parse(path.read_text()).body if isinstance(n,ast.Assign)
+                    and any(isinstance(t,ast.Name) and t.id=="PAPER_REVIEW_JS" for t in n.targets))
+        fixture=r"""
+const assert=require('node:assert/strict');const nodes=new Map();
+function node(tag='',text=''){return {tag,textContent:text,value:'',hidden:false,disabled:false,children:[],
+ append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;this.textContent='';},
+ setAttribute(){}};}
+const document={getElementById:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+const h=(t,a,text)=>node(t,text),Option=class{constructor(text,value){this.text=text;this.value=value;}};
+const uuid=n=>'00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+const stale={run_id:uuid(1),strategy_id:uuid(2),instrument:'N50',execution_mode:'paper',status:'running',
+ version:7,name:'Expired with stop requested',updated_at:'2026-12-03T09:20:00+05:30',recovery_candidate:true,stop_requested:true};
+const fresh={...stale,run_id:uuid(3),name:'Fresh',recovery_candidate:false,stop_requested:false};
+const invalid={...stale,run_id:uuid(4),name:'Invalid version',version:Number.MAX_SAFE_INTEGER};
+const live={...stale,run_id:uuid(5),name:'Live',execution_mode:'live'};
+let items=[stale,fresh,invalid,live],principal='owner',calls=[],asks=[],approve=false,resolveRelease,bad=false;
+globalThis.confirm=message=>{asks.push(message);return approve;};
+const quantSession={account:()=>principal,async request(path,body){
+ calls.push([path,body]);
+ if(path.endsWith('/runs'))return {items,paper_capacity:{active:3,limit:4,available:1},live_orders_enabled:false};
+ if(path.endsWith('/templates'))return {items:[],warmup_configured:true,live_orders_enabled:false};
+ if(path.endsWith('/interrupt')){
+  assert.deepEqual(body,{run_id:stale.run_id,version:7});
+  if(bad)return {run_id:stale.run_id,checkpoint_status:'interrupted',version:8,live_orders_enabled:true};
+  return await new Promise(resolve=>{resolveRelease=()=>{
+    items=[{...stale,status:'interrupted',version:8,recovery_candidate:false},fresh,invalid,live];
+    resolve({run_id:stale.run_id,checkpoint_status:'interrupted',version:8,live_orders_enabled:false});
+  };});
+ }
+ throw Error('unexpected operation '+path);
+}};
+const text=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(text).join(' ');
+const buttons=(n,label)=>[...(n?.tag==='button'&&n.textContent===label?[n]:[]),
+ ...(n?.children??[]).flatMap(child=>buttons(child,label))];
+const release=()=>buttons(document.getElementById('quantRunList'),'Release expired Paper slot');
+const posts=()=>calls.filter(([path])=>path.endsWith('/interrupt'));
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+"""
+        check=r"""
+(async()=>{
+ quantPaper.bind('owner');quantPaper.show('paper');await settle();
+ assert.equal(release().length,1,'only an exact expired running Paper record is releasable');
+ const old=release()[0];assert.equal(old.disabled,false);
+ assert.equal(posts().length,0,'rendering never releases');
+ old.onclick();await settle();
+ assert.equal(posts().length,0,'declining confirmation never mutates');
+ assert.match(asks[0],/Saved model positions and fills are kept.*not simulate an exit or send a real order/);
+ approve=true;old.onclick();old.onclick();await settle();
+ assert.equal(posts().length,1,'one owner-confirmed versioned request');
+ assert.equal(old.disabled,true);
+ resolveRelease();await settle();await settle();
+ assert.equal(release().length,0);
+ assert.match(text(document.getElementById('quantPaperStatus')),/Expired Paper slot released.*retained for review/);
+ old.onclick();await settle();assert.equal(posts().length,1,'stale rendered control cannot repeat');
+ document.getElementById('quantRunMode').value='live';quantPaper.show('paper');await settle();
+ assert.equal(release().length,0,'no Live control');
+ items=[stale,fresh,invalid,live];document.getElementById('quantRunMode').value='paper';quantPaper.show('paper');await settle();
+ const current=release()[0];principal='different-owner';current.onclick();await settle();
+ assert.equal(posts().length,1,'changed authenticated owner cannot release');
+ principal='owner';bad=true;current.onclick();await settle();await settle();
+ assert.equal(posts().length,2);
+ assert.match(text(document.getElementById('quantPaperStatus')),/Release was not confirmed/);
+ assert.doesNotMatch(text(document.getElementById('quantPaperStatus')),/Expired Paper slot released/);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        p=subprocess.run(["node"],input=fixture+"\n"+source+"\n"+check,text=True,capture_output=True,timeout=15)
+        self.assertEqual(p.returncode,0,p.stderr)
