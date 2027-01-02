@@ -176,6 +176,7 @@ def exercise_minutes(pools,root):
     assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
     exercise_index_gap_receipts(pools['reader'],r,today,days[0])
     exercise_immutable_index_snapshot(pools)
+    exercise_exact_spot_repair(pools)
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
 
 
@@ -283,3 +284,109 @@ def exercise_immutable_index_snapshot(pools):
             assert foreign.status_code==404,foreign.text
             assert not any(x["report_id"]==saved["report_id"] for x in bob.get(prefix+"/library").json()["items"])
     print("INDEX IMMUTABLE SNAPSHOT PASS: exact observed-close scope, owner-only save/read, stale digest rejected, archive-independent reopen",flush=True)
+
+def exercise_exact_spot_repair(pools):
+    """Real PG append-only exact repair with a fixture-only metered shared grant."""
+    from contextlib import nullcontext
+    from decimal import Decimal
+    from unittest.mock import Mock,patch
+    import downloader
+    import upstox
+    from gb_backend.database import pg_index_minutes as pg,reference_plans as plans,reference_store
+    ingest,reader=pools["ingest"],pools["reader"]
+    def reject(fn,reason):
+        try:fn()
+        except (ValueError,InterruptedError) as exc:
+            assert reason in str(exc),str(exc)
+        else:raise AssertionError("unsafe exact repair accepted: "+reason)
+    for code,label,segment,spans,minutes in (
+        ("FIN","2022-02-02","NSE_EQ",[("09:15","09:19")],[555,556,557,558]),
+        ("SEN","2022-02-07","BSE_EQ",[("18:15","18:17"),("18:25","18:27")],[1095,1096,1105,1106]),
+    ):
+        # Independent synthetic reviewed sessions in the disposable DB only.
+        target=date.fromisoformat(label);base=(target-EPOCH).days*1440
+        source=("https://www.nseindia.com/market-data/holiday-calendar" if segment=="NSE_EQ"
+                else "https://www.bseindia.com/static/markets/marketinfo/listholi")
+        review=plans.session_row(segment,label,"open",source,[(a,b,source) for a,b in spans])
+        review["source_review"]=dict(fetched_at="2022-02-08T00:00:00+00:00",valid_from=label,valid_through=label)
+        calendar=dict(version=1,kind="calendar",source="official_exchange_circular",
+            scope=dict(first=label,last=label),observations=[review])
+        reference_store.apply_reference(ingest,calendar,plans.report(calendar)["sha256"])
+        def candle(m,volume=None,close=100):
+            return [f"{label}T{m//60:02d}:{m%60:02d}:00+05:30",100,101,99,close,volume]
+        def publish(rows):
+            p=pg.provider_plan(code,label,label,rows)
+            return pg.apply_plan(ingest,p,pg.report(p)["sha256"])
+        def snapshot():
+            with reader.transaction() as c:
+                return c.execute(text("""SELECT source,minute,open,high,low,close,volume
+                  FROM gb_market.index_minute_bars WHERE instrument=:i AND minute>=:a AND minute<:b
+                  ORDER BY source,minute"""),dict(i=code,a=base,b=base+1440)).all()
+        # A legacy value in the missing provider slot must never be copied or overwritten.
+        legacy=dict(version=1,source=pg.SOURCE,instrument=code,first=label,last=label,
+            rows=pg.normalize_rows([(base+minutes[1],777,778,776,777,12)],base,base+1440))
+        pg.apply_plan(ingest,legacy,pg.report(legacy)["sha256"])
+        before=snapshot()
+        guard=Mock(return_value=None)
+        authority=Mock()
+        with patch.object(upstox,"get",side_effect=AssertionError("unmetered provider transport")):
+            assert downloader.repair_spot_day(code,target,pool=ingest,guard=guard)["state"]=="shared_upstox_budget_unavailable"
+            assert downloader.repair_spot_day(code,target,pool=ingest,guard=guard,shared_authority=authority)["state"]=="no_shared_overlap"
+            authority.assert_not_called()
+            assert snapshot()==before
+        assert publish([candle(minutes[0]),candle(minutes[2],0)])["state"]=="imported"
+        initial=snapshot()
+        assert len(initial)==3
+        raw=[candle(m,0 if i==2 else None) for i,m in enumerate(minutes)]
+        raw.append(candle(minutes[-1]+1,9)) # non-session extra must not be inserted
+        attempts=[]
+        def invoke(rows,*,current=lambda:True):
+            def authority(request,review):
+                def get(url): # fixture only: verifies exact scope and records one charge
+                    assert label+"/"+label in url
+                    attempts.append(url)
+                    return 200,dict(status="success",data=dict(candles=rows))
+                return nullcontext(downloader.SharedSpotRepairGrant("upstox","licensed_shared_market_data",
+                    "b"*64,downloader.spot_repair_scope_sha256(request,review),get,current))
+            return downloader.repair_spot_day(code,target,pool=ingest,guard=guard,shared_authority=authority)
+        with patch.object(upstox,"get",side_effect=AssertionError("unmetered fallback")):
+            reject(lambda:invoke([raw[0],raw[1],raw[2]]),"misses reviewed")
+            assert snapshot()==initial
+            changed=list(raw);changed[0]=candle(minutes[0],0) # NULL != zero
+            reject(lambda:invoke(changed),"Conflicting minute")
+            assert snapshot()==initial
+            changed=list(raw);changed[2]=candle(minutes[2],0,101)
+            reject(lambda:invoke(changed),"Conflicting minute")
+            assert snapshot()==initial
+            proof=pg.spot_repair_preflight(ingest,code,label)["review"]
+            plan=pg.provider_plan(code,label,label,raw)
+            reject(lambda:pg.apply_plan(ingest,plan,pg.report(plan)["sha256"],
+                    repair_review=dict(proof,evidence_digest="0"*64)),"calendar changed")
+            assert snapshot()==initial
+            # Abort after the INSERT but before receipt, and verify transaction rollback.
+            calls=0
+            def stop_after_insert():
+                nonlocal calls
+                calls+=1
+                if calls==4:raise InterruptedError("fixture grant revoked")
+            reject(lambda:pg.apply_plan(ingest,plan,pg.report(plan)["sha256"],
+                    repair_review=proof,check=stop_after_insert),"grant revoked")
+            assert snapshot()==initial
+            result=invoke(raw)
+            assert result["state"]=="imported" and result["expected_minutes"]==4
+            assert result["inserted_minutes"]==2 and result["overlap_minutes"]==2
+            assert result["outside_reviewed_session"]==1 and not result["coverage_verified"]
+            final=snapshot()
+            up_rows=[r for r in final if r[0]==pg.UPSTOX_SOURCE]
+            assert [r[1] for r in up_rows]==[base+m for m in minutes]
+            assert all(r[5]==Decimal(100) for r in up_rows)
+            assert [r[6] for r in up_rows]==[None,None,0,None]
+            assert all(r in final for r in initial) and len(final)==5
+            again=invoke(raw)
+            assert again["state"]=="already_complete" and again["inserted_minutes"]==0
+            assert snapshot()==final and len(attempts)==4
+            with reader.transaction() as c:
+                assert c.execute(text("SELECT observation_count FROM gb_market.import_batches WHERE digest=:d"),
+                    {"d":result["publish_sha256"]}).scalar_one()==4
+    print("EXACT CENTRAL SPOT REPAIR PG PASS: regular and split reviewed grids, only missing same-source minutes, "
+          "full overlap OHLCV, legacy isolation, incomplete and revoked rollback, no unmetered transport",flush=True)

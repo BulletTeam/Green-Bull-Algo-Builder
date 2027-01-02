@@ -84,7 +84,52 @@ def _reviewed_provider_rows(c,plan):
     return accepted,evidence,unknown,outside
 
 
-def apply_plan(pool,plan,expected,*,check=lambda:None):
+def _spot_day_repair_scope(c,instrument,day):
+    """Resolve one reviewed central Upstox grid, without consulting legacy/private rows."""
+    from .market_inspector import INDEX_SEGMENTS,calendar_rows
+    from ..market_data.chart_sessions import reviewed_calendar_day
+    segment=INDEX_SEGMENTS[instrument]
+    review=reviewed_calendar_day(calendar_rows(c,day,day),segment,day)
+    if review["status"]!="open" or not review["source_review"] or not review["spans"]:
+        raise ValueError("reviewed open spot day required")
+    base=(dt.date.fromisoformat(day)-EPOCH).days*1440
+    grid={base+n for a,b in review["spans"] for n in range(a,b)}
+    if not 1<=len(grid)<=1440:raise ValueError("invalid reviewed spot grid")
+    minutes=c.execute(text("""SELECT minute FROM gb_market.index_minute_bars
+        WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
+        ORDER BY minute LIMIT 1441"""),dict(i=instrument,s=UPSTOX_SOURCE,lo=base,hi=base+1440)).scalars().all()
+    if len(minutes)>1440 or any(type(m) is not int for m in minutes) or len(minutes)!=len(set(minutes)):
+        raise ValueError("ambiguous retained spot identity")
+    # Existing auction/out-of-session rows remain untouched, never count as the grid.
+    return review,grid,set(minutes)&grid
+
+
+def spot_repair_preflight(pool,instrument,day):
+    """Read-only exact-day repair candidate; no history watermark or other source."""
+    if pool.service!="ingest":raise ValueError("central ingest scope required")
+    validate_spot_scope(instrument,day,day,spot_request(instrument,day,day))
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        review,grid,existing=_spot_day_repair_scope(c,instrument,day)
+    state="partial" if 0<len(existing)<len(grid) else "already_complete" if existing==grid else "no_shared_overlap"
+    return dict(state=state,review=review,expected_minutes=len(grid),existing_minutes=len(existing))
+
+
+def _verified_rows(c,rows,inst,source):
+    """Every supplied identity and OHLCV value must match (including NULL vs 0)."""
+    for i in range(0,len(rows),500):
+        batch=rows[i:i+500]
+        params={"p":json.dumps(batch),"inst":inst,"source":source}
+        count=c.execute(text("""SELECT count(*) FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
+          minute bigint,open numeric,high numeric,low numeric,close numeric,volume bigint)
+          JOIN gb_market.index_minute_bars d USING(minute)
+          WHERE d.instrument=:inst AND d.source=:source AND
+          (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close)
+          AND d.volume IS NOT DISTINCT FROM b.volume"""),params).scalar_one()
+        if count!=len(batch):raise ValueError("Conflicting minute evidence; import rolled back")
+
+
+def apply_plan(pool,plan,expected,*,check=lambda:None,repair_review=None):
     info=report(plan)
     if pool.service!="ingest" or info["sha256"]!=expected:raise ValueError("Invalid ingest scope or confirmation")
     if plan["source"] not in SOURCES or plan["instrument"] not in INSTRUMENTS or not 1<=len(plan["rows"])<=MAX_ROWS:
@@ -94,6 +139,8 @@ def apply_plan(pool,plan,expected,*,check=lambda:None):
     lo,hi=(a-EPOCH).days*1440,((b-EPOCH).days+1)*1440
     if plan["source"]==UPSTOX_SOURCE:
         validate_spot_scope(plan["instrument"],plan["first"],plan["last"],plan.get("request"))
+    if repair_review is not None and (plan["source"]!=UPSTOX_SOURCE or a!=b):
+        raise ValueError("repair requires one exact completed shared provider day")
     previous=-1
     for row in plan["rows"]:
         t=row["minute"]
@@ -114,27 +161,43 @@ def apply_plan(pool,plan,expected,*,check=lambda:None):
             info=dict(info,observations=len(rows),source_observations=len(plan["rows"]),
                       outside_reviewed_session=outside,calendar_unknown=unknown,
                       publish_sha256=publish_digest)
-            if not rows:
+            if not rows and repair_review is None:
                 return dict(info,state="source_unavailable",
                             error_code="calendar_unavailable" if unknown else "outside_reviewed_session")
-        if c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":publish_digest}).scalar():
-            return dict(info,state="already_imported")
-        # Insert and verify typed evidence in bounded sets. Conflicts never overwrite.
-        for i in range(0,len(rows),500):
+        receipt_exists=c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":publish_digest}).scalar()
+        if repair_review is not None:
+            review,grid,existing=_spot_day_repair_scope(c,plan["instrument"],plan["first"])
+            if review!=repair_review:raise ValueError("spot repair calendar changed")
+            if {row["minute"] for row in rows}!=grid:
+                raise ValueError("provider response misses reviewed spot minutes")
+            if not existing:raise ValueError("repair requires existing shared provider overlap")
+            overlap=[row for row in rows if row["minute"] in existing]
             check()
-            batch=rows[i:i+500]
+            _verified_rows(c,overlap,plan["instrument"],plan["source"])
+            missing=[row for row in rows if row["minute"] not in existing]
+            info=dict(info,inserted_minutes=len(missing),overlap_minutes=len(overlap),expected_minutes=len(grid))
+            if receipt_exists and missing:raise ValueError("repair receipt conflicts with retained minutes")
+            if not missing:
+                check()
+                return dict(info,state="already_complete")
+            insert_rows=missing
+        else:
+            if receipt_exists:return dict(info,state="already_imported")
+            insert_rows=rows
+        # Insert and verify typed evidence in bounded sets. Conflicts never overwrite.
+        for i in range(0,len(insert_rows),500):
+            check()
+            batch=insert_rows[i:i+500]
             params={"p":json.dumps(batch),"inst":plan["instrument"],"source":plan["source"]}
             c.execute(text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
               SELECT :inst,:source,b.minute,b.open,b.high,b.low,b.close,b.volume
               FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(minute bigint,open numeric,high numeric,low numeric,close numeric,volume bigint)
               ON CONFLICT DO NOTHING"""),params)
-            count=c.execute(text("""SELECT count(*) FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
-              minute bigint,open numeric,high numeric,low numeric,close numeric,volume bigint)
-              JOIN gb_market.index_minute_bars d USING(minute)
-              WHERE d.instrument=:inst AND d.source=:source AND
-              (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close)
-              AND d.volume IS NOT DISTINCT FROM b.volume"""),params).scalar_one()
-            if count!=len(batch):raise ValueError("Conflicting minute evidence; import rolled back")
+            _verified_rows(c,batch,plan["instrument"],plan["source"])
+        if repair_review is not None:
+            check()
+            _verified_rows(c,rows,plan["instrument"],plan["source"])
+            check()
         c.execute(text("""INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count)
                    VALUES(:d,'index_minute',1,:n)"""),{"d":publish_digest,"n":len(rows)})
     return dict(info,state="imported")

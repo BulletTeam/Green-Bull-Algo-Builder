@@ -138,6 +138,53 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
 
+    def test_exact_repair_requires_trusted_shared_capability_before_fetch(self):
+        from dataclasses import replace
+
+        pool=Mock(service='ingest')
+        guard=Mock(return_value=None)
+        review=dict(evidence_digest='a'*64,spans=[[825,827]])
+        preflight=dict(state='partial',review=review,expected_minutes=2,existing_minutes=1)
+        request=pg.spot_request('N50',DAY,DAY)
+        metered=Mock(return_value=(200,dict(status='success',data=dict(candles=[
+            [DAY+'T13:45:00+05:30',100,101,99,100,None],
+            [DAY+'T13:46:00+05:30',101,102,100,101,0]]))))
+        good=downloader.SharedSpotRepairGrant('upstox','licensed_shared_market_data','b'*64,
+            downloader.spot_repair_scope_sha256(request,review),metered,Mock(return_value=True))
+        with (patch.object(pg,'spot_repair_preflight',return_value=preflight) as inspect,
+              patch.object(pg,'apply_plan',return_value=dict(state='imported',inserted_minutes=1)) as apply,
+              patch.object(upstox,'get',side_effect=AssertionError('unmetered transport')) as unmetered):
+            out=downloader.repair_spot_day('N50',FIRST,pool=pool,guard=guard)
+            self.assertEqual(out['state'],'shared_upstox_budget_unavailable');inspect.assert_not_called()
+            for grant in (None,replace(good,principal_kind='owner_private'),
+                          replace(good,principal_sha256='0'*64),
+                          replace(good,scope_sha256='0'*64),
+                          replace(good,metered_get=unmetered)):
+                with self.subTest(grant=grant):
+                    result=downloader.repair_spot_day('N50',FIRST,pool=pool,guard=guard,
+                        shared_authority=lambda *_:nullcontext(grant))
+                    self.assertEqual(result['state'],'shared_upstox_budget_unavailable')
+                    metered.assert_not_called();apply.assert_not_called()
+            with self.assertRaisesRegex(InterruptedError,'budget_unavailable'):
+                downloader.repair_spot_day('N50',FIRST,pool=pool,guard=guard,
+                    shared_authority=lambda *_:nullcontext(replace(good,current=lambda:False)))
+            metered.assert_not_called();apply.assert_not_called()
+            for state in ('no_shared_overlap','already_complete'):
+                inspect.return_value=dict(preflight,state=state)
+                auth=Mock()
+                out=downloader.repair_spot_day('N50',FIRST,pool=pool,guard=guard,shared_authority=auth)
+                self.assertEqual(out['state'],state);auth.assert_not_called()
+            inspect.return_value=preflight
+            authority=Mock(return_value=nullcontext(good))
+            out=downloader.repair_spot_day('N50',FIRST,pool=pool,guard=guard,shared_authority=authority)
+            self.assertEqual((out['state'],out['inserted_minutes']),('imported',1))
+            authority.assert_called_once_with(request,review)
+            metered.assert_called_once_with('https://api.upstox.com/v3/historical-candle/NSE_INDEX%7CNifty%2050/minutes/1/'+DAY+'/'+DAY)
+            self.assertEqual(apply.call_args.kwargs['repair_review'],review)
+            self.assertEqual(apply.call_args.args[1]['request'],request)
+            self.assertFalse(out['coverage_verified'])
+            unmetered.assert_not_called()
+
     def test_current_day_intraday_endpoint_and_failure_states(self):
         day=dt.date(2026,12,9)
         now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)

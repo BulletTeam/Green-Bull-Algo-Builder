@@ -6,6 +6,8 @@
   python downloader.py --since 2026-08-01     ওই দিন থেকে আবার নামায় (সব ইনডেক্স)
 """
 import datetime as dt
+from dataclasses import dataclass
+from typing import Callable
 import sys
 
 from config import HOME, INSTR, START_DAY, SESSION_START, SESSION_END, CLOSE_AFTER
@@ -137,6 +139,96 @@ def acquire_spot(code,*,pool,first,reserve_bytes=1_000_000_000,volumes=(),since=
             count+=run_window(state['repair'],state['repair'],True);windows+=1
     return dict(source=pg.UPSTOX_SOURCE,observations=count,windows=windows,coverage_verified=False,
                 next_day=start.isoformat() if start<=last else None)
+
+
+@dataclass(frozen=True)
+class SharedSpotRepairGrant:
+    """Trusted server-only authorization supplied by the licensed shared data runtime.
+
+    This is an integration contract, not a credential or a production factory.
+    Only a trusted shared provider adapter may supply it. Its metered_get must
+    debit the actual shared request budget before a single HTTP attempt; no
+    owner-private provider session or default get() is accepted here.
+    """
+    provider: str
+    principal_kind: str
+    principal_sha256: str
+    scope_sha256: str
+    metered_get: Callable
+    current: Callable
+
+
+def spot_repair_scope_sha256(request,review):
+    from hashlib import sha256
+    import json
+    return sha256(json.dumps(dict(request=request,review=review),sort_keys=True,
+                            separators=(",",":"),allow_nan=False).encode()).hexdigest()
+
+
+def repair_spot_day(code,day,*,pool,guard,shared_authority=None):
+    """One explicit reviewed partial central day; never a private or legacy fallback.
+
+    The server-owned shared_authority context manager is deliberately mandatory
+    for fetching. No scheduler/CLI is wired until a licensed shared principal,
+    its real budget and revalidation adapter are configured.
+    """
+    from gb_backend.database import pg_index_minutes as pg
+    from copy import deepcopy
+    import re
+    if not callable(guard):raise ValueError("storage/pause guard required")
+    if code not in pg.INSTRUMENTS or type(day) is not dt.date or pool.service!="ingest":
+        raise ValueError("invalid central spot repair scope")
+    label=day.isoformat()
+    request=pg.spot_request(code,label,label)
+    pg.validate_spot_scope(code,label,label,request)
+    blocked=dict(state="shared_upstox_budget_unavailable",inserted_minutes=0,coverage_verified=False)
+    if shared_authority is None:return blocked
+    if not callable(shared_authority):raise ValueError("trusted shared authorization required")
+
+    def check_guard():
+        reason=guard()
+        if reason:raise InterruptedError(reason)
+
+    check_guard()
+    preflight=pg.spot_repair_preflight(pool,code,label)
+    if preflight["state"]!="partial":
+        return dict(state=preflight["state"],inserted_minutes=0,coverage_verified=False,
+                    expected_minutes=preflight["expected_minutes"],overlap_minutes=preflight["existing_minutes"])
+    review=preflight["review"]
+    scope_sha=spot_repair_scope_sha256(request,review)
+    check_guard()
+    # Neither a private account binding nor the old global Upstox request
+    # function is a shared authority. A production adapter is not invented.
+    with shared_authority(deepcopy(request),deepcopy(review)) as grant:
+        if (type(grant) is not SharedSpotRepairGrant or grant.provider!="upstox"
+                or grant.principal_kind!="licensed_shared_market_data"
+                or not isinstance(grant.principal_sha256,str)
+                or not re.fullmatch("[0-9a-f]{64}",grant.principal_sha256)
+                or grant.principal_sha256=="0"*64 or grant.scope_sha256!=scope_sha
+                or not callable(grant.metered_get) or grant.metered_get is upstox.get
+                or not callable(grant.current)):
+            return blocked
+        def check():
+            check_guard()
+            if grant.current() is not True:raise InterruptedError("shared_upstox_budget_unavailable")
+        # The exact one-day request can spend at most one budgeted candle
+        # request; neither redirects nor retry attempts are delegated here.
+        from urllib.parse import quote
+        expected_url="%s/%s/minutes/1/%s/%s" % (upstox.V3,quote(request["instrument_key"],safe=""),label,label)
+        requested=False
+        def metered_request(url):
+            nonlocal requested
+            check()
+            if requested or url!=expected_url:raise ValueError("spot repair request scope changed")
+            requested=True
+            return grant.metered_get(url)
+        check()
+        raw=upstox.fetch_spot_1m(request["instrument_key"],day,day,check=check,request=metered_request)
+        plan=pg.provider_plan(code,label,label,raw)
+        if not plan["rows"]:return dict(state="source_empty",inserted_minutes=0,coverage_verified=False)
+        check()
+        result=pg.apply_plan(pool,plan,pg.report(plan)["sha256"],check=check,repair_review=review)
+    return dict(result,coverage_verified=False)
 
 
 def update_spot(code,since=None):
