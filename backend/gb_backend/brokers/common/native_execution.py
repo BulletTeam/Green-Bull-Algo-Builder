@@ -119,7 +119,7 @@ def native_contract(provider,canonical,mapping):
     return dict(provider=provider,instrument_key=key,trading_symbol=symbol,order_symbol=order_symbol,freeze_quantity=freeze,
         **{k:canonical[k] for k in keys})
 
-
+ 
 class NativeExecution:
     """One selected, independently verified account. No mutable global broker."""
     def __init__(self,provider,session,account,*,token=None,kotak_base=None,kotak_headers=None,
@@ -172,13 +172,19 @@ class NativeExecution:
         return terms
 
     def _permit(self,action,terms,contract,order_id=None):
-        now=self.clock();_day(now,terms)
-        local=now.astimezone(IST)
-        if local.weekday()>=5 or not 555<=local.hour*60+local.minute<930:
-            raise NeoError("outside_regular_session")
+        # Generic callback return values never extend the native entry/session fence.
+        def regular(when):
+            if not isinstance(when,dt.datetime) or when.utcoffset() is None:
+                raise NeoError("invalid_native_clock")
+            _day(when,terms)
+            local=when.astimezone(IST)
+            return local.weekday()<5 and 555<=local.hour*60+local.minute<930
+        now=self.clock()
+        if not regular(now):raise NeoError("outside_regular_session")
         if not callable(self.authorize) or self.authorize(self.provider,self.account,action,
                 dict(terms),dict(contract),order_id,now) is not True:
             raise NeoError("native_mutation_not_authorized")
+        if not regular(self.clock()):raise NeoError("outside_regular_session")
 
     def _ack(self,terms,order_id,status):
         if not isinstance(status,str) or not re.fullmatch(r"[A-Z_]{1,40}",status):

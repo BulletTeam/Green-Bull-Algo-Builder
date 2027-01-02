@@ -27,6 +27,7 @@ def _prepare_kotak_runtime(auth,runtime_dir,environment):
     runtime=KotakExecutorRuntime(auth,runtime_dir)
     try:
         if mode=="authorized":
+            runtime.configure_recovery_authority(build_revision)
             runtime.require_position_release_proof(build_revision)
         runtime.prime()
         if mode=="authorized":
@@ -40,6 +41,14 @@ def _prepare_kotak_runtime(auth,runtime_dir,environment):
     auth.read_certified_kotak_exit_catalog=runtime.canonical_exit_catalog
     auth.certify_kotak_live_attempt=runtime.certify
     if mode=="authorized":
+        auth.pin_kotak_recovery_grant=runtime.pin_entry_grant
+        auth.check_kotak_recovery_grant=runtime.check_bound_grant
+        auth.certified_kotak_recovery_context=runtime.recovery_context
+        auth.read_kotak_recovery_terms=runtime.recovery_terms
+        auth.read_certified_kotak_recovery_exit_catalog=runtime.recovery_exit_catalog
+        auth.permit_kotak_recovery_claim=runtime.permit_recovery_claim
+        auth.permit_kotak_recovery_cancel=runtime.permit_recovery_cancel
+        auth.finish_kotak_verified_flat=runtime.finish_verified_flat
         auth.kotak_execution_certified=True
         auth.kotak_live_execution_enabled=True
     return runtime

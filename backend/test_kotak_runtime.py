@@ -125,6 +125,7 @@ class KotakRuntimeTests(unittest.TestCase):
             installed.require_position_release_proof.side_effect=Denied("kotak_position_release_evidence_required")
             with self.assertRaisesRegex(Denied,"kotak_position_release_evidence_required"):
                 _prepare_kotak_runtime(auth,self.tmp.name,flags)
+            installed.configure_recovery_authority.assert_called_once_with("a"*40)
             installed.prime.assert_not_called()
             installed.close.assert_called_once()
             installed.reset_mock()
@@ -132,6 +133,7 @@ class KotakRuntimeTests(unittest.TestCase):
             _prepare_kotak_runtime(auth,self.tmp.name,dict(flags,GB_KOTAK_EXECUTOR_MODE="verify_only"))
             installed.prime.assert_called_once()
             installed.require_position_release_proof.assert_not_called()
+            installed.configure_recovery_authority.assert_not_called()
             self.assertIs(auth.kotak_live_execution_enabled,False)
             self.assertIs(auth.kotak_execution_certified,False)
             installed.reset_mock()

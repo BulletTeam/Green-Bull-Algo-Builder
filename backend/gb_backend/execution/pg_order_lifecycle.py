@@ -451,18 +451,23 @@ def require_active_live_run(c,owner,run_id,*,entry=False):
     return run
 
 
-def request_active_live_stop(c,owner,run_id,now):
+def request_active_live_stop(c,owner,run_id,now,*,reason="operator_abort"):
     """Latch stop under the owner ledger lock; never erase actual exposure."""
     from datetime import datetime
     if not isinstance(now,datetime) or now.utcoffset() is None:raise ValueError("aware stop clock required")
+    if reason not in ("operator_abort","entry_approval_expired","entry_grant_unavailable"):
+        raise ValueError("invalid stop reason")
     run=_live_run(c,owner,run_id)
     if run["snapshot"].get("source")!="live_supervisor":raise Denied("live_run_not_active")
     if run["status"]=="running":
         snap=dict(run["snapshot"])
-        snap.setdefault("_basket_abort",dict(reason="operator_abort",requested_at=now.isoformat()))
+        snap.setdefault("_basket_abort",dict(reason=reason,requested_at=now.isoformat()))
         state=read_live_run_state(c,owner,run_id)
         flat=not state["pending_bindings"] and all(l["remaining_quantity"]==0 for l in state["legs"])
-        status="stopped" if flat else "running"
+        # Kotak live recovery must not claim broker-flat from local ledger alone.
+        kotak=(snap.get("_certified_execution_provider")=="kotak"
+               and run["route_binding"].get("providers",{}).get("execution_account_id")=="kotak")
+        status="stopped" if flat and not kotak else "running"
         if not run["stop_requested"] or status=="stopped":
             q(c,"""UPDATE gb_private.strategy_runs SET snapshot=CAST(:p AS jsonb),status=:s,
                 stop_requested=true,version=version+1,updated_at=clock_timestamp()
@@ -476,6 +481,7 @@ def request_active_live_stop(c,owner,run_id,now):
 def finish_active_live_stop(c,owner,run_id,now):
     run=require_active_live_run(c,owner,run_id)
     if not run["stop_requested"]:return False
+    if run["snapshot"].get("_certified_execution_provider")=="kotak":return False
     state=read_live_run_state(c,owner,run_id)
     if state["pending_bindings"] or any(l["remaining_quantity"] for l in state["legs"]):return False
     return request_active_live_stop(c,owner,run_id,now)["checkpoint_status"]=="stopped"

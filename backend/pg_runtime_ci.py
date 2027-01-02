@@ -2035,6 +2035,14 @@ def main():
             exercise_backtest_source_generation(market_fixture_admin,pools["reader"],pools["ingest"])
         finally:
             market_fixture_admin.dispose()
+        # Recovery fixture imports an exact independently reviewed synthetic session.
+        # It runs last because earlier calendar tests assert an initially empty catalog.
+        from test_kotak_recovery_runtime_pg import exercise_kotak_recovery_runtime
+        wire_race_pool=RuntimePool("workspace",pw["workspace"],port=port,pool_size=2)
+        try:
+            exercise_kotak_recovery_runtime(dict(pools,workspace=wire_race_pool))
+        finally:
+            wire_race_pool.dispose()
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

@@ -2,7 +2,10 @@
 import datetime as dt
 from dataclasses import replace
 import json
-from unittest.mock import patch
+from unittest.mock import Mock,patch
+from hashlib import sha256
+from types import MappingProxyType
+from ipaddress import IPv4Address
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -61,9 +64,41 @@ def exercise_grant_before_attempt(w,c,owner,stranger,account,run,args,now):
     # this fixture scenario so the original fake-wire test can proceed.
     nested=c.begin_nested()
     try:
-        assert request_active_live_stop(c,owner,run,now)["checkpoint_status"]=="stopped"
+        assert request_active_live_stop(c,owner,run,now)["checkpoint_status"]=="running"
         _deny(lambda:close_recovery_grant(c,owner,run,now,reason="verified_flat"),
-              "kotak_recovery_flat_broker_evidence_required")
+              "kotak_recovery_grant_not_flat")
+        # Actual fake-wire direct account/session/IP and independent double book
+        # parser. Documented empty broker books are accepted only with no known fills.
+        from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,CLIENT_IP_URL
+        from gb_backend.execution.kotak_readiness import review_executor_flat,BOOKS
+        from gb_backend.execution.kotak_recovery_policy import commit_verified_flat
+        from gb_backend.execution.pg_order_lifecycle import live_account_risk_scope
+        sess=Mock(trust_env=False,proxies={})
+        sess.request.side_effect=AssertionError("real broker I/O forbidden")
+        consumer,ucc="CONSUMERFIXTURE","CIRACE"
+        lease=ExecutorSession("https://cis.kotaksecurities.com",
+            MappingProxyType({"Auth":"AUTHFIXTURE","Sid":"SIDFIXTURE"}),sess,IPv4Address("8.8.8.8"),
+            now.astimezone(dt.timezone(dt.timedelta(hours=5,minutes=30))).date(),
+            sha256(consumer.encode("ascii")).digest(),sha256(ucc.encode("ascii")).digest())
+        calls=[]
+        def wire(client,method,url,headers,**kwargs):
+            assert client is sess and method=="GET"
+            calls.append(url)
+            if url==CLIENT_IP_URL:
+                return {"data":[{"ip":"8.8.8.8","time":"2026-12-09 10:30:00"}],"status":"success","stCode":1000}
+            assert url in [lease.base+path for path in BOOKS.values()]
+            return {"stat":"Not_Ok","stCode":5203}
+        with patch("gb_backend.brokers.kotak.kotak_egress.request",side_effect=wire), \
+             patch("gb_backend.execution.kotak_readiness.request",side_effect=wire):
+            proof=review_executor_flat(lease,sess,consumer,"8.8.8.8",account_id=account,account_ucc=ucc,
+                                       observations=[],catalog={},clock=lambda:now)
+        assert len(calls)==8 and calls.count(CLIENT_IP_URL)==2
+        sess.request.assert_not_called()
+        basis=live_account_risk_scope(c,owner,account,run,args["session_day"])
+        proof=dict(proof,run_id=str(run),basis_digest=basis["digest"])
+        _deny(lambda:commit_verified_flat(c,owner,run,dict(proof,basis_digest="a"*64),now),
+              "kotak_broker_flat_evidence_changed")
+        assert commit_verified_flat(c,owner,run,proof,now)
         next_run=uuid4()
         register_live_observation_run(c,owner,next_run,**args,
             verify_active_execution=lambda conn,actor,aid,provider: (conn is c and (actor,aid,provider)==(owner,account,"kotak")))

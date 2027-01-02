@@ -144,7 +144,12 @@ def _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,limit_evide
             or limit_evidence["quantity"]!=candidate["quantity"]):
         return result("stale_or_mismatched_execution_limit",candidate=candidate)
     if not 555<=now.astimezone(IST).hour*60+now.astimezone(IST).minute<930:
-        return result("outside_regular_session")
+        if namespace!="basket-recovery-close":return result("outside_regular_session")
+        from .pg_order_lifecycle import _live_run
+        if _live_run(c,owner,run_id)["snapshot"].get("_certified_execution_provider")!="kotak":
+            return result("outside_regular_session")
+        from .kotak_recovery_policy import durable_recovery_window
+        if not durable_recovery_window(c,owner,run_id,now):return result("outside_reviewed_recovery_session")
     lid=UUID(leg["leg_id"])
     index=len(leg["exit_attempts"])+1
     attempt_id=uuid5(run_id,namespace+":"+str(lid)+":"+str(index))
