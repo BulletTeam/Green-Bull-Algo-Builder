@@ -179,6 +179,10 @@ def close_recovery_grant(c,owner,run_id,now,*,reason):
         if (run["status"]!="stopped" or not run["stop_requested"] or state["pending_bindings"]
                 or any(leg["remaining_quantity"] for leg in state["legs"])):
             raise Denied("kotak_recovery_grant_not_flat")
+        # A locally flat ledger is not independently verified flat at Kotak.
+        # Foundation intentionally cannot terminalize on that claim. A later
+        # recovery integration must supply actual same-account broker evidence.
+        raise Denied("kotak_recovery_flat_broker_evidence_required")
     elif reason!="revoked":
         raise ValueError("invalid terminal reason")
     result=q(c,"""INSERT INTO gb_private.kotak_recovery_grant_terminal(owner_id,run_id,reason,closed_at)

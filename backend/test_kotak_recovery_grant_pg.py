@@ -11,7 +11,7 @@ from desk_auth import Denied
 from gb_backend.execution.kotak_recovery_grant import (
     read_recovery_grant,mapping_fingerprint,pin_recovery_grant,read_bound_recovery_grant,
     close_recovery_grant)
-from gb_backend.execution.pg_order_lifecycle import register_live_observation_run
+from gb_backend.execution.pg_order_lifecycle import register_live_observation_run, request_active_live_stop
 
 
 def _deny(fn,code):
@@ -55,6 +55,22 @@ def exercise_grant_before_attempt(w,c,owner,stranger,account,run,args,now):
           "kotak_recovery_grant_scope_changed")
     _deny(lambda:close_recovery_grant(c,owner,run,now,reason="verified_flat"),
           "kotak_recovery_grant_not_flat")
+    # In a real savepoint, stop this empty run and try to reuse the grant
+    # for a second run. No broker-flat evidence can be fabricated from zero
+    # local rows, and a single-use grant cannot roll forward. Roll back only
+    # this fixture scenario so the original fake-wire test can proceed.
+    nested=c.begin_nested()
+    try:
+        assert request_active_live_stop(c,owner,run,now)["checkpoint_status"]=="stopped"
+        _deny(lambda:close_recovery_grant(c,owner,run,now,reason="verified_flat"),
+              "kotak_recovery_flat_broker_evidence_required")
+        next_run=uuid4()
+        register_live_observation_run(c,owner,next_run,**args,
+            verify_active_execution=lambda conn,actor,aid,provider: (conn is c and (actor,aid,provider)==(owner,account,"kotak")))
+        _deny(lambda:pin_recovery_grant(c,owner,next_run,grant,now,**hashes),
+              "kotak_recovery_grant_conflict")
+    finally:
+        nested.rollback()
     # Direct update/delete under actual core role are denied. Savepoint limits
     # each intentional privilege error to this test transaction.
     for statement in ("UPDATE gb_private.kotak_recovery_grants SET permit_hash='x'",
