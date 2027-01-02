@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
 from .backtest_chart_archive import read_archived_chart
+from .backtest_paged_store import _sealed,_sealed_response,_sealed_chart
 
 MAX_REPORT = 16 * 1024 * 1024
 MAX_CHARTS = 64 * 1024 * 1024
@@ -48,6 +49,11 @@ def _response(row,run_id):
 
 
 def previous(c,owner,run_id,digest,strategy_id,revision):
+    sealed=_sealed(c,owner,run_id)
+    if sealed is not None:
+        if sealed["request_hash"]!=digest or str(sealed["strategy_id"])!=str(strategy_id) or sealed["revision_hash"]!=revision:
+            raise Denied("backtest_run_conflict")
+        return _sealed_response(c,owner,run_id,sealed)
     row=_record(c,owner,run_id)
     if row is None:return None
     if row["request_hash"]!=digest or str(row["strategy_id"])!=str(strategy_id) or row["revision_hash"]!=revision:
@@ -91,13 +97,21 @@ def list_owned(c,owner,strategy_id,revision):
         report->'result'->'meta' AS meta FROM gb_private.completed_backtest_reports
         WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h
         ORDER BY created_at DESC,run_id LIMIT 101""",u=owner,s=sid,h=revision).mappings().all()
+    paged=_q(c,"""SELECT run_id,sealed_at AS created_at,summary->'result'->'stats'->'all' AS stats,
+        summary->'result'->'meta' AS meta FROM gb_private.backtest_report_seals
+        WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h
+        ORDER BY sealed_at DESC,run_id LIMIT 101""",u=owner,s=sid,h=revision).mappings().all()
+    # Same newest-first, run-id tie-break order as each source query.
+    merged=sorted([*rows,*paged],key=lambda r:(-r["created_at"].timestamp(),str(r["run_id"])))
     return {"items":[{"run_id":str(r["run_id"]),"created_at":r["created_at"].isoformat(),
-                     "stats":r["stats"],"meta":r["meta"]} for r in rows[:100]],
-            "truncated":len(rows)>100}
+                     "stats":r["stats"],"meta":r["meta"]} for r in merged[:100]],
+            "truncated":len(merged)>100}
 
 
 def read_owned(c,owner,run_id):
     rid=parse_run_id(run_id)
+    sealed=_sealed(c,owner,rid)
+    if sealed is not None:return _sealed_response(c,owner,rid,sealed)
     row=_record(c,owner,rid)
     if row is None:raise Denied("not_found")
     return _response(row,rid)
@@ -107,6 +121,8 @@ def read_chart(c,owner,run_id,trade_index,leg_index):
     rid=parse_run_id(run_id)
     if type(trade_index) is not int or type(leg_index) is not int or min(trade_index,leg_index)<0:
         raise Denied("invalid_backtest_chart")
+    sealed=_sealed(c,owner,rid)
+    if sealed is not None:return _sealed_chart(c,owner,rid,sealed,trade_index,leg_index)
     row=_q(c,"""SELECT charts FROM gb_private.completed_backtest_reports
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=rid).mappings().first()
     if row is None:raise Denied("not_found")

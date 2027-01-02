@@ -1787,6 +1787,9 @@ def main():
             from pg_multicase_observation_ci import exercise_core_105_observation_upgrade
             exercise_core_105_observation_upgrade(engine)
         with engine.begin() as c:migrate(c,target)
+        if target=='core':
+            from test_paged_backtest_pg import exercise_paginated_reports
+            exercise_paginated_reports(engine)
         engine.dispose()
     pools={}
     tmp=tempfile.TemporaryDirectory()

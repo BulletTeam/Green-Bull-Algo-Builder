@@ -247,12 +247,16 @@ class TradingMixin:
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             if source!="existing_archive" and route(c,owner)!=binding:
                 raise Denied("archive_coverage_changed")
-            if not coverage_only and result.get("backtest_performed") is True:
-                charts=result.pop("_completed_charts",None)
-                if charts is None or not isinstance(result.get("result"),dict):
-                    raise Denied("backtest_persistence_unavailable")
-                if source is not None:result=dict(result,archive_source=source)
-                return reports.retain(c,owner,run_id,digest,saved,result,charts)
+            retaining=not coverage_only and result.get("backtest_performed") is True
+        if retaining:
+            # Pages are staged and sealed by short separate transactions; the
+            # chart/report bytes already exist, so no transaction spans generation.
+            charts=result.pop("_completed_charts",None)
+            if charts is None or not isinstance(result.get("result"),dict):
+                raise Denied("backtest_persistence_unavailable")
+            if source is not None:result=dict(result,archive_source=source)
+            from ..strategy.backtest_paged_store import retain_paged
+            return retain_paged(lambda:self.workspace(token),owner,run_id,digest,saved,result,charts)
         return dict(result,archive_source=source) if source is not None else result
 
     def saved_backtest_reports(self,token,b):

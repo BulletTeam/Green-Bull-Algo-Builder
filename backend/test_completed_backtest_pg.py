@@ -167,7 +167,7 @@ def exercise_core_100_upgrade(engine):
             c.execute(text("""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,revision,drawings)
                 VALUES(:u,:i,3,CAST(:d AS jsonb))"""),dict(u=owner,i=instrument,d=json.dumps([dict(kind="horizontal",anchors=[dict(time_ms=1767225600000,price=123)])])))
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_107"
+            assert migrate(c,"core")=="core_108"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert export_owned(c,owner,saved["strategy_id"])==before
