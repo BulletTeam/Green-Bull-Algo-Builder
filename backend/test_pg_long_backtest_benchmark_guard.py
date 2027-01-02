@@ -100,6 +100,61 @@ class LongBenchmarkGuardTests(TestCase):
                 with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
                     benchmark.guard()
 
+    def test_exact_hosted_wide_warm_tuple_requires_marker(self):
+        wide=dict(LOCAL,GB_LONG_BACKTEST_BENCHMARK="ci-local-disposable",
+            GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",RUNNER_OS="Linux",
+            GITHUB_REPOSITORY="BulletTeam/Green-Bull-Algo-Builder",GITHUB_EVENT_NAME="pull_request",
+            GITHUB_HEAD_REF="review/verified-model-wide-warm-20270102",
+            GITHUB_WORKFLOW="Disposable wide 732 four-leg worker measurement",
+            GITHUB_JOB="wide-732-worker-measurement",
+            GB_LONG_WORKER_CAPACITY_BENCHMARK="wide-732d-four-leg",
+            GB_LONG_BACKTEST_SEED_MODE="fixture-copy",
+            GB_LONG_WORKER_WARM_REBUILD="approved-wide-732d")
+        with patch.object(Path,"resolve",lambda p,strict=True:p), \
+                patch.object(Path,"read_text",return_value="18\n"), \
+                patch.object(Path,"is_file",return_value=True):
+            with patch.dict(os.environ,wide,clear=True):
+                self.assertEqual(benchmark.guard(),(DIR,SID))
+            for key,value in (("GITHUB_HEAD_REF","review/wide-732-worker-measurement-20270102"),
+                    ("GITHUB_WORKFLOW","other"),("GITHUB_JOB","other"),("GITHUB_ACTIONS","false"),
+                    ("RUNNER_ENVIRONMENT","self-hosted"),("RUNNER_OS","Windows"),
+                    ("GITHUB_REPOSITORY","other/other"),("GITHUB_EVENT_NAME","push"),
+                    ("GB_LONG_WORKER_WARM_REBUILD",""),("GB_LONG_WORKER_WARM_REBUILD","other"),
+                    ("GB_LONG_BACKTEST_SEED_MODE","normal"),
+                    ("GB_LONG_WORKER_CAPACITY_BENCHMARK","bounded-732d-single"),
+                    ("GB_LONG_WORKER_POSITIVE_FIXTURE","approved-bounded-732d-single"),
+                    ("GB_LONG_BACKTEST_BENCHMARK","local-disposable"),
+                    ("GB_LONG_BACKTEST_BENCHMARK","disposable")):
+                with self.subTest(key=key,value=value),patch.dict(os.environ,dict(wide,**{key:value}),clear=True):
+                    with self.assertRaises(SystemExit):benchmark.guard()
+            for missing in ("GB_LONG_WORKER_WARM_REBUILD","GB_LONG_WORKER_CAPACITY_BENCHMARK",
+                            "GB_LONG_BACKTEST_SEED_MODE"):
+                env={k:v for k,v in wide.items() if k!=missing}
+                with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
+                    benchmark.guard()
+        with patch.dict(os.environ,dict(CI,GB_LONG_WORKER_WARM_REBUILD="approved-wide-732d"),clear=True):
+            with self.assertRaises(SystemExit):benchmark.guard()
+
+    def test_warm_child_environment_reproduces_runtime_boundary(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from gb_backend.strategy import long_backtest_worker_runtime as runtime
+        from pg_long_wide_warm_rebuild import _warm_child_environment
+        with TemporaryDirectory() as root:
+            # Real production runtime config validates the private directory
+            # and strict environment before reading keys or opening pools.
+            boot=SimpleNamespace(directory=root)
+            parent=dict(GITHUB_ACTIONS="true",GB_PG_DISPOSABLE="yes",
+                        GB_LONG_WORKER_WARM_REBUILD="approved-wide-732d")
+            with patch.dict(os.environ,parent,clear=True):
+                env=_warm_child_environment(runtime,boot)
+            self.assertNotIn("GB_LONG_WORKER_WARM_REBUILD",env)
+            with patch.dict(os.environ,dict(env,GB_LONG_WORKER_WARM_REBUILD="approved-wide-732d"),clear=True):
+                with self.assertRaisesRegex(ValueError,"dedicated historical supervisor environment required"):
+                    runtime._config()
+            with patch.dict(os.environ,env,clear=True):
+                self.assertEqual(runtime._config(),(Path(root).resolve(),5433))
+
     def test_connected_cluster_requires_all_witnesses(self):
         def admin(changed=None):
             answers=[(DIR,),(SID,),("127.0.0.1",5433,"gb_admin"),

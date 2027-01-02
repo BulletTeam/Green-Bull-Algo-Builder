@@ -9,6 +9,8 @@ from uuid import UUID,uuid4
 from unittest.mock import patch
 from multiprocessing.reduction import DupFd
 import multiprocessing
+import json
+from hashlib import sha256
 import os
 import time
 
@@ -46,6 +48,23 @@ def _fixture_child(handle,supervisor_pid,lease,bootstrap,mode,out):
         with reader.transaction() as c:
             assert c.execute(text("SELECT current_database()")).scalar_one()=="gb_market"
             assert c.execute(text("SHOW transaction_read_only")).scalar_one()=="on"
+        if mode in ("warm-baseline","warm-single-pass"):
+            from pg_long_wide_warm_rebuild import _warm_rebuild_evidence
+            phase="isolated-bootstrap"
+            def set_phase(value):
+                nonlocal phase
+                phase=value
+            def validate_lane(job,policy,persisted):
+                assert job["scope"]==dict(instrument="N50",first="2026-10-13",last="2026-10-13")
+                assert policy.input.calendar_days==1
+                assert persisted["trade_count"]>0 and persisted["chart_count"]>0
+            try:
+                evidence=_warm_rebuild_evidence(deps,lease,mode.removeprefix("warm-"),validate_lane,set_phase)
+            except Exception as exc:
+                out.send((os.getpid(),{"phase":phase,"type":type(exc).__name__,"code":getattr(exc,"code",None)}))
+            else:
+                out.send((os.getpid(),evidence))
+            return
         with patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
             try:
                 job,saved=worker._saved(workspace,lease)
@@ -125,7 +144,14 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
                     receive,send=context.Pipe(duplex=False)
                     proc=context.Process(target=_fixture_child,args=(DupFd(fd),os.getpid(),lease,
                         bootstrap,mode,send))
-                    with patch.dict(os.environ,env,clear=True):
+                    child_env=env
+                    if mode.startswith("warm-"):
+                        # Exercise the exact corrected wide helper's reduced
+                        # environment with the ordinary authentic CI fixture.
+                        from pg_long_wide_warm_rebuild import _warm_child_environment
+                        assert bootstrap.port==5433
+                        child_env=_warm_child_environment(runtime,bootstrap)
+                    with patch.dict(os.environ,child_env,clear=True):
                         proc.start()
                     send.close()
                     try:
@@ -179,6 +205,58 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
                 summary=views.read_result_summary(c,owner,str(first))
                 assert summary["run_id"]==str(first) and summary["trade_count"]>0
             assert submit(first)["state"]=="succeeded"
+            # Two independent fresh spawned children, same completed source
+            # seal, no extra run, claim, publication, acquisition or quota.
+            baseline,=child(first_lease,"warm-baseline")
+            current,=child(first_lease,"warm-single-pass")
+            assert "phase" not in baseline and "phase" not in current,(baseline,current)
+            assert current["fetch_count"]==current["frame_count"]<baseline["fetch_count"]
+            assert current["fetch_bytes"]<baseline["fetch_bytes"]
+            # A one-day seal may fit entirely in one bounded page. Actual
+            # page/byte counts can legitimately be equal, not a fake win.
+            assert 0<current["pg_page_reads"]<=baseline["pg_page_reads"]
+            assert 0<current["pg_page_bytes"]<=baseline["pg_page_bytes"]
+            assert baseline["authority_reads"]==current["authority_reads"]==2
+            assert baseline["raw_archive_scans"]==current["raw_archive_scans"]==0
+            for key in ("model_sha256","engine_sha256","engine_report_sha256","source_hash",
+                        "persisted_report_sha256","trade_hashes_sha256","sample_chart_hashes_sha256",
+                        "summary_sha256","sample_ordinals","frame_count"):
+                assert baseline[key]==current[key],key
+            assert current["model_sha256"]==done["source"]["snapshot"]["model_sha256"]
+            assert current["source_hash"]==done["source_hash"]
+            assert current["persisted_report_sha256"]==summary["report_sha256"]
+            # Independent exact persisted report, every trade and every
+            # chart of this one-day fixture, through existing bounded readers.
+            from gb_backend.database.reference_plans import canonical
+            from gb_backend.strategy import pg_backtest_paged as paged
+            def digest(value):return sha256(canonical(value).encode()).hexdigest()
+            result_summary=summary["summary"]["result"]
+            assert current["engine_report_sha256"]==digest(result_summary["report"])
+            assert current["summary_sha256"]==digest({k:v for k,v in result_summary.items() if k!="report"})
+            trades=[]
+            for page in range(summary["trade_page_count"]):
+                with w.workspace(owner) as c:
+                    trades.extend(views.read_result_trade_page(c,owner,str(first),page)["trades"])
+            assert len(trades)==summary["trade_count"]
+            assert current["trade_hashes_sha256"]==digest([digest(t) for t in trades])
+            sample=[]
+            sampled=0
+            assert tuple(current["sample_ordinals"])==tuple(range(len(trades))),"small fixture should verify every chart"
+            for ordinal,t in enumerate(trades):
+                legs=len(t.get("legs",[])) if t.get("basket") else 1
+                hashes=[]
+                for leg in range(legs):
+                    with w.workspace(owner) as c:
+                        chart=paged.read_paged_chart(c,owner,str(first),ordinal,leg)
+                    hashes.append(digest(chart))
+                    sampled+=1
+                sample.append(tuple(hashes))
+            assert sampled==summary["chart_count"]
+            assert current["sample_chart_hashes_sha256"]==digest(sample)
+            assert inspect(first)==done
+            print("SMALL WARM REBUILD ACTUAL PG PASS: "+json.dumps(dict(baseline=baseline,
+                single_pass=current,trades_verified=len(trades),charts_verified=sampled),
+                sort_keys=True),flush=True)
             # Restart after actual bound source, no parent, exact immutable
             # source witness retained; resumed spawned child cannot rescan.
             retry=uuid4()
