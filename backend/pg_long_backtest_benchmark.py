@@ -39,6 +39,11 @@ import hashlib
 def guard():
     """Explicit mode selection, before importing or connecting to PostgreSQL."""
     mode=os.getenv("GB_LONG_BACKTEST_BENCHMARK")
+    wide=os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")=="wide-732d-four-leg"
+    if wide and (mode!="ci-local-disposable"
+            or os.getenv("GB_LONG_BACKTEST_SEED_MODE")!="fixture-copy"
+            or os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None):
+        raise SystemExit("Exact dedicated wide measurement fixture required")
     if os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None and mode!="ci-local-disposable":
         raise SystemExit("Exact dedicated positive review fixture required")
     if mode in ("local-disposable","ci-local-disposable"):
@@ -52,6 +57,10 @@ def guard():
                          "review/bounded-732-worker-capacity-20270102",
                          "Disposable bounded 732 worker measurement",
                          "bounded-732-worker")
+        if wide:
+            expected_review=("review/wide-732-worker-measurement-20270102",
+                             "Disposable wide 732 four-leg worker measurement",
+                             "wide-732-worker-measurement")
         if positive is not None and (not ci_local or positive!="approved-bounded-732d-single"):
             raise SystemExit("Exact dedicated positive review fixture required")
         if ci_local and (os.getenv("GITHUB_ACTIONS")!="true"

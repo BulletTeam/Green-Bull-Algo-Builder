@@ -71,6 +71,35 @@ class LongBenchmarkGuardTests(TestCase):
                 with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
                     benchmark.guard()
 
+    def test_exact_hosted_wide_tuple_and_marker(self):
+        wide=dict(LOCAL,GB_LONG_BACKTEST_BENCHMARK="ci-local-disposable",
+            GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",RUNNER_OS="Linux",
+            GITHUB_REPOSITORY="BulletTeam/Green-Bull-Algo-Builder",GITHUB_EVENT_NAME="pull_request",
+            GITHUB_HEAD_REF="review/wide-732-worker-measurement-20270102",
+            GITHUB_WORKFLOW="Disposable wide 732 four-leg worker measurement",
+            GITHUB_JOB="wide-732-worker-measurement",
+            GB_LONG_WORKER_CAPACITY_BENCHMARK="wide-732d-four-leg",
+            GB_LONG_BACKTEST_SEED_MODE="fixture-copy")
+        with patch.object(Path,"resolve",lambda p,strict=True:p), \
+                patch.object(Path,"read_text",return_value="18\n"), \
+                patch.object(Path,"is_file",return_value=True):
+            with patch.dict(os.environ,wide,clear=True):
+                self.assertEqual(benchmark.guard(),(DIR,SID))
+            for key,value in (("GITHUB_HEAD_REF","other"),("GITHUB_WORKFLOW","other"),
+                    ("GITHUB_JOB","other"),("GITHUB_ACTIONS","false"),("RUNNER_ENVIRONMENT","self-hosted"),
+                    ("RUNNER_OS","Windows"),("GITHUB_REPOSITORY","other/other"),("GITHUB_EVENT_NAME","push"),
+                    ("GB_LONG_WORKER_CAPACITY_BENCHMARK","bounded-732d-single"),
+                    ("GB_LONG_BACKTEST_SEED_MODE","normal"),
+                    ("GB_LONG_WORKER_POSITIVE_FIXTURE","approved-bounded-732d-single"),
+                    ("GB_LONG_BACKTEST_BENCHMARK","local-disposable"),
+                    ("GB_LONG_BACKTEST_BENCHMARK","disposable")):
+                with self.subTest(key=key,value=value),patch.dict(os.environ,dict(wide,**{key:value}),clear=True):
+                    with self.assertRaises(SystemExit):benchmark.guard()
+            for missing in ("GB_LONG_WORKER_CAPACITY_BENCHMARK","GB_LONG_BACKTEST_SEED_MODE"):
+                env={k:v for k,v in wide.items() if k!=missing}
+                with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
+                    benchmark.guard()
+
     def test_connected_cluster_requires_all_witnesses(self):
         def admin(changed=None):
             answers=[(DIR,),(SID,),("127.0.0.1",5433,"gb_admin"),
