@@ -32,7 +32,7 @@ def exercise_backtest_source_generation(admin_engine, reader_pool, ingest_pool):
     """
     with admin_engine.connect() as probe:
         assert _q(probe,"SELECT current_database()").scalar_one()=="gb_market"
-        assert _q(probe,"SELECT version_num FROM public.alembic_version").scalar_one()=="market_014"
+        assert _q(probe,"SELECT version_num FROM public.alembic_version").scalar_one()=="market_015"
     # Distinct scopes, far from ordinary market fixtures. No trading coverage
     # or provider-authenticity claim: only source freshness is tested here.
     d=date(2001,2,5); d2=d+timedelta(days=1); d3=d+timedelta(days=2)

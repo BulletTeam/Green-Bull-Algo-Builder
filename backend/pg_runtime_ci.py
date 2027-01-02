@@ -1766,6 +1766,51 @@ def exercise_runtime_privilege_drift(pools,admin_args):
     print("RUNTIME ACL PASS: drift rejected on checkout, other service unaffected, original grants restored",flush=True)
 
 
+def exercise_calendar_supersession_upgrade(args):
+    """Rollback-only populated Market014->015 on a separate fresh CI database.
+
+    The actual deployed fork may also use a revision named Market015; this
+    independently exercises only the canonical repo's exact migration chain.
+    """
+    db="gb_calendar_supersession_test"
+    if (os.environ.get("GITHUB_ACTIONS")!="true"
+            or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
+            or os.environ.get("GB_PG_DISPOSABLE")!="yes"
+            or args!=dict(host="127.0.0.1",port=5433,user="gb_admin",password="disposable-ci-fixture")):
+        raise RuntimeError("Exact hosted disposable calendar upgrade required")
+    created=False
+    try:
+        with psycopg.connect(dbname="postgres",autocommit=True,**args) as admin:
+            assert 180000<=int(admin.execute("SHOW server_version_num").fetchone()[0])<190000
+            assert {r[0] for r in admin.execute("SELECT datname FROM pg_database")}=={"postgres","template0","template1"}
+            assert {r[0] for r in admin.execute("SELECT rolname FROM pg_roles WHERE left(rolname,3)<>'pg_'")}=={"gb_admin"}
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db)))
+            created=True
+        fixture=create_engine(URL.create("postgresql+psycopg",username=args["user"],
+            password=args["password"],host=args["host"],port=args["port"],database=db),hide_parameters=True)
+        try:
+            from test_calendar_supersession import seed_disposable_preupgrade,regression_disposable_postgres
+            with fixture.connect() as c:
+                tx=c.begin()
+                try:
+                    command.upgrade(config_for("market",c),"market_014")
+                    seed_disposable_preupgrade(c)
+                    command.upgrade(config_for("market",c),HEADS["market"])
+                    regression_disposable_postgres(c,preseeded=True)
+                finally:
+                    # In addition to the fixture database rows, Market001's
+                    # transaction-local cluster roles must not survive here.
+                    tx.rollback()
+        finally:
+            fixture.dispose()
+        print("MARKET015 CALENDAR SUPERSESSION disposable PostgreSQL PASS: populated upgrade, exact two-date history, provenance, generation, rollback, idempotence and permissions",flush=True)
+    finally:
+        if created:
+            with psycopg.connect(dbname="postgres",autocommit=True,**args) as admin:
+                admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(db)))
+                assert {r[0] for r in admin.execute("SELECT rolname FROM pg_roles WHERE left(rolname,3)<>'pg_'")}=={"gb_admin"}
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
@@ -1773,6 +1818,7 @@ def main():
     password=os.environ["GB_PG_FIXTURE_PASSWORD"]
     port=int(os.environ.get("GB_PG_PORT","5433"))
     args=dict(host="127.0.0.1",port=port,user="gb_admin",password=password)
+    exercise_calendar_supersession_upgrade(args)
     with psycopg.connect(dbname="postgres",autocommit=True,**args) as c:
         for db in ("gb_core","gb_market"):
             c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db)))

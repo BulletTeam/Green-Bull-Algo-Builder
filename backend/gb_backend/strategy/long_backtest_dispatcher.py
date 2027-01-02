@@ -17,6 +17,7 @@ from . import long_backtest_worker_runtime as runtime
 from . import long_backtest_worker_capacity as capacity
 from . import pg_backtest_long_jobs as jobs
 from .backtest_long_saved_policy import LongSavedBacktestPolicy
+from .long_backtest_supervisor_link import FULL_WINDOWS
 
 MAX_OWNER_PAGE=32
 MAX_JOB_PAGE=64
@@ -134,7 +135,7 @@ class Dispatcher:
     def readiness(self,owner,saved,scope=None):
         """Compatible with LongBacktestHttp(owner, saved, scope) callback.
 
-        A fresh successful tick and complete measured two-year envelope are
+        A fresh successful tick and complete measured full-window envelope are
         required. Merely having the classes, fixtures or feature flag is not
         readiness. No vault reads or DB claims when disabled/stale.
         """
@@ -142,7 +143,7 @@ class Dispatcher:
         if (not runtime.enabled() or evidence is None
                 or monotonic()-evidence[0]>=READY_SECONDS):
             return None,"worker_unavailable"
-        if self.policy.input.calendar_days!=732:
+        if self.policy.input.calendar_days not in FULL_WINDOWS:
             return None,"full_window_policy_unavailable"
         # Owner/revision already authenticated by the caller; no workspace
         # transaction or source scan in this bounded readiness path.

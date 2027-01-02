@@ -48,7 +48,7 @@ def exercise_source_snapshot_pipeline(pools,admin,owner,saved,settings,scope,eng
     try:
         with market_admin.begin() as c:
             assert c.execute(text("SELECT current_database()")).scalar_one()=="gb_market"
-            assert c.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()=="market_014"
+            assert c.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()=="market_015"
         held=[]
         original_query=store._q
         def observe(c,sql,**params):

@@ -1,7 +1,8 @@
 """Authenticated, bounded long saved Backtest HTTP contract.
 
-Registration is a separate test-only hook until worker and capacity admission
-are verified. No HTTP caller supplies an owner, lease, policy, source hash or
+Registration has separate disposable-test and dedicated production-supervisor
+paths. Both require worker/capacity admission; confirmed data coverage still
+comes only from the exact worker result. No HTTP caller supplies an owner, lease, policy, source hash or
 engine authority. Start queues work; it never evaluates or imports data.
 """
 from datetime import date,datetime,timedelta
@@ -17,6 +18,8 @@ from gb_backend.strategy import pg_backtest_result_views as views
 from gb_backend.strategy.pg_backtest_reports import parse_run_id
 from gb_backend.strategy.pg_backtest_paged import read_paged_chart
 from gb_backend.strategy.revision_review import owned_revision
+from gb_backend.strategy.backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS
+from gb_backend.strategy.long_backtest_supervisor_link import FULL_WINDOWS
 
 PREFIX="/api/workspace/backtest/long/"
 KEYS={
@@ -99,15 +102,19 @@ class LongBacktestHttp:
         from gb_backend.strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
         policy,reason=self.readiness(owner,saved,scope)
         if policy is None:return None,reason if reason in REASONS else "worker_unavailable"
-        if type(policy) is not LongSavedBacktestPolicy or policy.input.calendar_days!=732:
+        if (type(policy) is not LongSavedBacktestPolicy or policy.input.calendar_days not in FULL_WINDOWS
+                or policy.wide_chart_fixture_profile is not None):
+            return None,"full_window_policy_unavailable"
+        if scope is not None and (_date(scope["last"])-_date(scope["first"])).days+1>policy.input.calendar_days:
             return None,"full_window_policy_unavailable"
         return policy,None
 
     def _request(self,saved,body):
         first,last=_date(body["first"]),_date(body["last"])
         today=datetime.now(IST).date()
-        if not date(1990,1,1)<=first<=last<today or (last-first).days+1>732:
-            raise ValueError("choose exact completed start/end within two years")
+        if (not date(1990,1,1)<=first<=last<today
+                or (last-first).days+1>MAX_LONG_BACKTEST_CALENDAR_DAYS):
+            raise ValueError("choose exact completed start/end within reviewed historical bounds")
         general=saved["settings"]["general"]
         if ((general.get("from") and first<_date(general["from"])) or
                 (general.get("to") and last>_date(general["to"])) or general.get("secondary_index")):
@@ -158,7 +165,8 @@ class LongBacktestHttp:
                 saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
             policy,reason=self._policy(owner,saved,None)
             general=saved["settings"]["general"]
-            return 200,dict(available=policy is not None,reason=reason,max_calendar_days=732,
+            return 200,dict(available=policy is not None,reason=reason,
+                max_calendar_days=policy.input.calendar_days if policy is not None else None,
                 latest_completed_day=(datetime.now(IST).date()-timedelta(days=1)).isoformat(),
                 saved_first=general.get("from"),saved_last=general.get("to"),source="existing_archive",
                 execution_eligible=False,live_orders_enabled=False)
@@ -220,3 +228,16 @@ class LongBacktestHttp:
             if action=="trade-page":return 200,views.read_result_trade_page(c,owner,rid,body["page_ordinal"])
             if action=="chart":return 200,read_paged_chart(c,owner,rid,body["trade_index"],body["leg_index"])
         raise ValueError("invalid long Backtest operation")
+
+
+class SupervisorLongBacktestHttp(LongBacktestHttp):
+    """Production registration accepts only the dedicated local readiness link.
+
+    With no verified live supervisor the existing capability returns an
+    explicit unavailable reason, and start/retry cannot queue work. No test
+    injection or historical worker bootstrap occurs in the Web process.
+    """
+
+    def __init__(self, socket_path, port):
+        from gb_backend.strategy.long_backtest_supervisor_link import SupervisorReadiness
+        super().__init__(SupervisorReadiness(socket_path, port))

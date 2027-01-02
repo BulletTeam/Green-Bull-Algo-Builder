@@ -57,9 +57,12 @@ async function warm(){quantWarm.start({uid,role,watch:{state:'unavailable'}});aw
         busy_start=doc.index("function setBuilderBusy(next){")
         busy_end=doc.index("const INAME=",busy_start)
         busy_state=doc[busy_start:busy_end]
-        guard_start=doc.index("function builderDraftFieldsValid(){")
+        guard_start=doc.index("function draftBacktestWindow(){")
         guard_end=doc.index("async function sendToSecureLibrary()",guard_start)
         guard=doc[guard_start:guard_end]
+        actions_start=doc.index("function showSavedActions(r){")
+        actions_end=doc.index("function evidencePayoffChart(",actions_start)
+        saved_actions=doc[actions_start:actions_end]
         self.assertIn("'/api/workspace/strategies/save'",handler)
         self.assertNotIn("'/api/workspace/backtest/saved'",handler)
         self.assertNotIn("/trading/",handler)
@@ -68,7 +71,8 @@ async function warm(){quantWarm.start({uid,role,watch:{state:'unavailable'}});aw
 const assert=require('node:assert/strict');
 const managedBuilder=true,quickBacktest={disabled:false},editor={hidden:false};
 const label={value:'Example',focus(){focused++}},instrument={value:'N50'},names={N50:'Nifty 50'};
-const library={value:''},copyLegs={disabled:true},actions={querySelector:()=>mounted?panel:null};
+const library={value:''},copyLegs={disabled:true},actions={querySelector:()=>mounted?panel:null,append(){mounted=true;}};
+let GB_LONG_BACKTEST_UI_ENABLED=false,requestedWindows=[],explicitStarts=[];
 const user={uid:'owner-a'};let builderScope='owner-a',scopeRevision=0,epoch=0;
 let S={general:{lots:1},ind:{},cases:[{on:true,entry:[],exit:[]}]};
 let focused=0,scrolled=0,busy=false,dirty=true,savedRevision=null,gbChatPage='quant-builder',notice='';
@@ -79,10 +83,12 @@ const document={querySelector:()=>invalid?invalidField:null,querySelectorAll:()=
 const toastMsg=x=>notice=x;
 const GB_DRAFT_RUN_INVALID='Finish the invalid numeric input before running a backtest.';
 const conditionGroupSummary=()=>({});
-const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
+const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++,gbStartExactDraftBacktest:async window=>{assert.equal(panel.open,true);explicitStarts.push(window);}};
 const check=async()=>{};
 const refreshLibrary=async()=>({items:records,truncated});
-const showSavedActions=r=>{savedRevision=r;mounted=true;panel.open=false;};
+const clearSavedActions=()=>{savedRevision=null;mounted=false;panel.open=false;};
+const node=()=>({});
+const savedBacktestPanel=(r,host,cross,requested)=>{assert.equal(host,actions);assert.equal(cross,null);requestedWindows.push(requested);return panel;};
 const api=async(path,body)=>{
  calls.push({path,body});if(onSave)onSave();if(saveError)throw Error('Unconfirmed connection');
  const saved={strategy_id:'new-'+calls.length,snapshot_hash:'a'.repeat(64),instrument:body.instrument,name:body.name,is_public:false};
@@ -93,7 +99,13 @@ const api=async(path,body)=>{
 (async()=>{
  invalid=true;await quickBacktest.onclick();
  assert.equal(calls.length,0);assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/numeric/);
- invalid=false;truncated=true;await quickBacktest.onclick();assert.equal(calls.length,0);assert.match(notice,/incomplete/);
+ invalid=false;
+ S.general.from='2024-10-01';S.general.to='2026-12-31';
+ await quickBacktest.onclick();assert.equal(calls.length,0);assert.equal(panel.open,false);assert.match(notice,/No shortened run/);
+ S.general.from='2026-02-30';await quickBacktest.onclick();assert.equal(calls.length,0);assert.match(notice,/valid Backtest/);
+ S.general.from='2027-01-01';await quickBacktest.onclick();assert.equal(calls.length,0);assert.match(notice,/chronological/);
+ delete S.general.from;delete S.general.to;
+ truncated=true;await quickBacktest.onclick();assert.equal(calls.length,0);assert.match(notice,/incomplete/);
  truncated=false;setBuilderBusy(true);assert.equal(quickBacktest.disabled,true);await quickBacktest.onclick();assert.equal(calls.length,0);
  setBuilderBusy(false);assert.equal(quickBacktest.disabled,false);
  await quickBacktest.onclick();
@@ -111,9 +123,18 @@ const api=async(path,body)=>{
  saveError=true;await quickBacktest.onclick();await quickBacktest.onclick();
  assert.equal(calls.length,3);assert.match(notice,/not confirmed/);assert.equal(panel.open,false);assert.equal(busy,false);
  assert.equal(Array.from(nextBacktestCopyName('😀'.repeat(100),[])).length,100);
+ assert.deepEqual(requestedWindows,[null]);
+ saveError=false;GB_LONG_BACKTEST_UI_ENABLED=true;
+ S.general.from='2024-10-01';S.general.to='2026-12-31';
+ await quickBacktest.onclick();
+ assert.equal(calls.length,4);assert.equal(panel.open,true);
+ assert.deepEqual(requestedWindows.at(-1),{first:'2024-10-01',last:'2026-12-31'});
+ assert.equal(calls.at(-1).body.settings.general.from,'2024-10-01');
+ assert.equal(calls.at(-1).body.settings.general.to,'2026-12-31');
+ assert.deepEqual(explicitStarts,[{first:'2024-10-01',last:'2026-12-31'}]);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-            checked=subprocess.run(["node"],input=fixture+busy_state+guard+handler+checks,text=True,capture_output=True,timeout=15)
+            checked=subprocess.run(["node"],input=fixture+busy_state+guard+saved_actions+handler+checks,text=True,capture_output=True,timeout=15)
             self.assertEqual(checked.returncode,0,checked.stderr)
 
     def test_uses_original_product_template_and_one_authenticated_data_path(self):

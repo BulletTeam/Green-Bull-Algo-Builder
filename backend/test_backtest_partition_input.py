@@ -101,7 +101,7 @@ class PartitionReadTests(unittest.TestCase):
         self.assertEqual(windows[-1][-1], date(2025,12,31))
         self.assertEqual(sum((b-a).days+1 for a,b in windows), 731)
         self.assertTrue(all(b+timedelta(days=1)==c for (_,b),(c,_) in zip(windows,windows[1:])))
-        for changed in (dict(first="2023-12-01"),dict(last=TODAY.isoformat()),
+        for changed in (dict(first="2023-09-01"),dict(last=TODAY.isoformat()),
                         dict(last="2025-02-30"),dict(first="20240101"),dict(instrument="FAKE")):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 plan_history_windows(dict(body, **changed), TODAY)
@@ -408,7 +408,7 @@ class PartitionReadTests(unittest.TestCase):
         q2.mappings.return_value.all.assert_not_called()
         q2.close.assert_called_once_with()
         for horizon in ((FIRST+timedelta(days=1),LAST),(FIRST,FIRST-timedelta(days=1)),
-                        (FIRST,FIRST+timedelta(days=732)),(FIRST,LAST-timedelta(days=1)),[FIRST,LAST]):
+                        (FIRST,FIRST+timedelta(days=822)),(FIRST,LAST-timedelta(days=1)),[FIRST,LAST]):
             with self.subTest(horizon=horizon), patch.object(h,"q") as query:
                 with self.assertRaisesRegex(ValueError,"invalid partition expiry horizon"):
                     h._option_rows(self.connection,scope,FIRST,FIRST,
@@ -622,7 +622,7 @@ class PartitionReadTests(unittest.TestCase):
                         dict(typed_source=True,experimental_stream_typed=True,partition_days=2)):
             with self.subTest(options=options),self.assertRaises(ValueError):
                 read_partitioned_saved_history(self.pool,BODY,today=TODAY,long_policy=policy,**options)
-        for bad in (False,0,733):
+        for bad in (False,0,823):
             with self.assertRaises(ValueError):
                 LongInputPolicy(bad,1,2259,2,4*1024*1024,1024*1024,1125)
 

@@ -52,6 +52,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_114').down_revision, 'core_113')
         self.assertEqual(revisions.get_revision('core_115').down_revision, 'core_114')
         self.assertEqual(revisions.get_revision('core_116').down_revision, 'core_115')
+        self.assertEqual(revisions.get_revision('core_117').down_revision, 'core_116')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -69,7 +70,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_116', 'market': 'market_014'})
+        self.assertEqual(HEADS, {'core': 'core_117', 'market': 'market_015'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -252,6 +253,20 @@ class Tests(unittest.TestCase):
         self.assertNotIn('DELETE FROM gb_private.long_backtest_',sql)
         self.assertNotIn('CREATE TABLE gb_market.',sql)
         self.assertIn("SET version_num='core_111'",sql)
+
+    def test_822_structural_migration_changes_only_date_checks(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_116:core_117',sql=True)
+        sql=output.getvalue()
+        for table in ('long_backtest_jobs','model_snapshot_attempts'):
+            self.assertIn('gb_private.'+table+' DROP CONSTRAINT ',sql)
+            self.assertIn('quote_ident(old_name)',sql)
+            self.assertIn('ADD CONSTRAINT '+table+'_historical_window_check',sql)
+        self.assertEqual(sql.count('CHECK(last_day-first_day BETWEEN 0 AND 821)'),2)
+        self.assertNotIn('UPDATE gb_private.',sql)
+        self.assertNotIn('GRANT ',sql)
+        self.assertNotIn('DISABLE ROW LEVEL SECURITY',sql)
+        self.assertIn("SET version_num='core_117'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()

@@ -291,7 +291,7 @@ def exercise_core_100_upgrade(engine):
             # Independent new job registry must not invent jobs from old
             # completed reports or change their owner-private readback.
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_116"
+            assert migrate(c,"core")=="core_117"
             assert c.execute(text("SELECT count(*) FROM gb_private.kotak_recovery_horizons")).scalar_one()==0
             assert c.execute(text("SELECT count(*) FROM gb_private.kotak_recovery_flat_evidence")).scalar_one()==0
             assert c.execute(text("SELECT count(*) FROM gb_private.broker_unsubmitted_attempts")).scalar_one()==0

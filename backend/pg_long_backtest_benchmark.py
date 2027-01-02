@@ -40,6 +40,12 @@ def guard():
     """Explicit mode selection, before importing or connecting to PostgreSQL."""
     mode=os.getenv("GB_LONG_BACKTEST_BENCHMARK")
     wide=os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")=="wide-732d-four-leg"
+    extended=os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")=="bounded-822d-single"
+    positive=os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE")
+    if extended and (mode!="ci-local-disposable"
+            or os.getenv("GB_LONG_BACKTEST_SEED_MODE")!="fixture-copy"
+            or positive not in (None,"approved-bounded-822d-single")):
+        raise SystemExit("Exact dedicated 822-day measurement fixture required")
     warm=os.getenv("GB_LONG_WORKER_WARM_REBUILD")
     if warm is not None and (warm!="approved-wide-732d" or not wide or mode!="ci-local-disposable"
             or os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None):
@@ -66,7 +72,16 @@ def guard():
                              else "review/wide-732-worker-measurement-20270102",
                              "Disposable wide 732 four-leg worker measurement",
                              "wide-732-worker-measurement")
-        if positive is not None and (not ci_local or positive!="approved-bounded-732d-single"):
+        if extended:
+            expected_review=(("review/backtest-production-supervisor-integration-20270103",
+                              "Disposable bounded 822 positive browser",
+                              "bounded-822-positive-browser")
+                             if positive=="approved-bounded-822d-single" else
+                             ("review/bounded-822-worker-capacity-20270103",
+                              "Disposable bounded 822 worker measurement",
+                              "bounded-822-worker"))
+        valid_positive=("approved-bounded-822d-single" if extended else "approved-bounded-732d-single")
+        if positive is not None and (not ci_local or positive!=valid_positive):
             raise SystemExit("Exact dedicated positive review fixture required")
         if ci_local and (os.getenv("GITHUB_ACTIONS")!="true"
                 or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted"

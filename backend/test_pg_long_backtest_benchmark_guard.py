@@ -71,6 +71,35 @@ class LongBenchmarkGuardTests(TestCase):
                 with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
                     benchmark.guard()
 
+    def test_exact_hosted_822_measurement_and_positive_are_distinct(self):
+        common=dict(LOCAL,GB_LONG_BACKTEST_BENCHMARK="ci-local-disposable",
+            GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",RUNNER_OS="Linux",
+            GITHUB_REPOSITORY="BulletTeam/Green-Bull-Algo-Builder",GITHUB_EVENT_NAME="pull_request",
+            GB_LONG_WORKER_CAPACITY_BENCHMARK="bounded-822d-single",
+            GB_LONG_BACKTEST_SEED_MODE="fixture-copy")
+        measure=dict(common,GITHUB_HEAD_REF="review/bounded-822-worker-capacity-20270103",
+            GITHUB_WORKFLOW="Disposable bounded 822 worker measurement",GITHUB_JOB="bounded-822-worker")
+        positive=dict(common,GITHUB_HEAD_REF="review/backtest-production-supervisor-integration-20270103",
+            GITHUB_WORKFLOW="Disposable bounded 822 positive browser",GITHUB_JOB="bounded-822-positive-browser",
+            GB_LONG_WORKER_POSITIVE_FIXTURE="approved-bounded-822d-single")
+        with patch.object(Path,"resolve",lambda p,strict=True:p), \
+                patch.object(Path,"read_text",return_value="18\n"), \
+                patch.object(Path,"is_file",return_value=True):
+            for v in (measure,positive):
+                with patch.dict(os.environ,v,clear=True):
+                    self.assertEqual(benchmark.guard(),(DIR,SID))
+            for v in (
+                dict(measure,GB_LONG_WORKER_POSITIVE_FIXTURE="approved-bounded-822d-single"),
+                dict(positive,GB_LONG_WORKER_POSITIVE_FIXTURE="approved-bounded-732d-single"),
+                dict(positive,GB_LONG_WORKER_CAPACITY_BENCHMARK="bounded-732d-single"),
+                dict(positive,GB_LONG_BACKTEST_SEED_MODE="normal"),
+                dict(measure,GITHUB_HEAD_REF="main"),
+                dict(measure,RUNNER_ENVIRONMENT="self-hosted"),
+                dict(measure,GB_LONG_BACKTEST_BENCHMARK="local-disposable"),
+                {k:v for k,v in positive.items() if k!="GB_LONG_WORKER_POSITIVE_FIXTURE"}):
+                with patch.dict(os.environ,v,clear=True),self.assertRaises(SystemExit):
+                    benchmark.guard()
+
     def test_exact_hosted_wide_tuple_and_marker(self):
         wide=dict(LOCAL,GB_LONG_BACKTEST_BENCHMARK="ci-local-disposable",
             GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",RUNNER_OS="Linux",
