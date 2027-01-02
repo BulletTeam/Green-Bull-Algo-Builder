@@ -89,9 +89,29 @@ class ReviewedSessionGridTests(unittest.TestCase):
         self.assertEqual(conflict.reason, "reviewed_calendar_status_mismatch")
         mismatch = reviewed_pair(pair(stamp, standard, [("09:15", "14:45")]),
                                  "NSE_EQ", stamp)
-        self.assertEqual(mismatch.reason, "reviewed_calendar_session_mismatch")
+        self.assertEqual(mismatch.reason, "reviewed_different_segment_hours_engine_unsupported")
         self.assertEqual(mismatch.detail()["common_expected_minutes"], 330)
         self.assertFalse(mismatch.engine_supported)
+        self.assertEqual(mismatch.state, "engine_unsupported")
+        disjoint = reviewed_pair(pair(stamp, [("09:15","10:15")], [("18:00","19:00")]),
+                                 "NSE_EQ", stamp)
+        self.assertEqual(disjoint.reason, "reviewed_disjoint_segment_sessions")
+        self.assertEqual(disjoint.detail()["common_expected_minutes"], 0)
+        self.assertEqual(disjoint.state, "conflict")
+
+    def test_special_different_segment_hours_are_known_not_calendar_unknown(self):
+        # Synthetic 70/80-minute special-session geometry: the independently
+        # valid derivatives may continue after the equity close.
+        stamp = "2026-11-08"
+        grid = reviewed_pair(pair(stamp, [("14:20","15:30")], [("14:20","15:40")]),
+                             "NSE_EQ", stamp)
+        detail = grid.detail()
+        self.assertEqual((detail["equity_expected_minutes"], detail["derivative_expected_minutes"],
+                          detail["common_expected_minutes"]), (70, 80, 70))
+        self.assertEqual(detail["common_spans"], [[860, 930]])
+        self.assertEqual(grid.reason, "reviewed_different_segment_hours_engine_unsupported")
+        self.assertEqual(grid.state, "engine_unsupported")
+        self.assertFalse(grid.engine_supported)
 
     def test_nominal_and_derivative_extension_keep_explicit_geometry(self):
         stamp = "2026-12-07"
