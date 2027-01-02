@@ -74,14 +74,33 @@ class BSEMuhuratCorrectionReviewTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "reference conflict"):
                         _preserve_reviewed_hours(object(), plan)
 
-    def test_exact_2025_false_gap_and_unknown_2024_correct_grid(self):
+    def test_both_exact_false_gaps_and_old_regular_grid_witness(self):
         a, b = self.packet["entries"]
-        # The old 2024 audit saw zero minutes only inside the wrong regular
-        # 09:15-15:30 grid, so the correct evening-grid coverage is unknown.
+        # The old 2024 audit saw zero inside the wrong regular 09:15-15:30
+        # grid. A later authorized exact evening-grid readback (integer
+        # minute keys, count=distinct=60) establishes all 60 possibilities.
         self.assertEqual(a["old_gap_artifact"]["observed_regular_grid"], 0)
-        self.assertIsNone(a["corrected_spot_coverage"]["verified_minutes"])
+        live_readback = a["actual_shared_readback"]
+        self.assertEqual(live_readback["source"], "upstox_spot")
+        self.assertEqual(live_readback["minute_span"], [1080, 1140])
+        lo, hi = live_readback["minute_span"]
+        self.assertEqual(live_readback["row_count"], hi-lo)
+        self.assertEqual(live_readback["distinct_minute_count"], hi-lo)
+        self.assertEqual(live_readback["duplicate_count"], 0)
+        self.assertEqual(live_readback["result"], "Success")
+        self.assertEqual(live_readback["receipt_id"],
+                         "87422d31-30d0-4a9d-9380-ed5f1f6600f0")
+        self.assertEqual(a["corrected_spot_coverage"]["verified_minutes"], 60)
         self.assertEqual(a["corrected_spot_coverage"]["state"],
-                         "unknown_requires_correct_grid_readback")
+                         "exact_grid_observed_readonly_not_published")
+        evening = set(range(lo, hi))
+        prior_evening = classify_reviewed_gap(self.old[a["trade_day"]], evening)
+        proposed_evening = classify_reviewed_gap(self.new[a["trade_day"]], evening)
+        self.assertEqual((prior_evening["expected"], prior_evening["covered"]), (375, 0))
+        self.assertEqual((proposed_evening["kind"], proposed_evening["expected"],
+                          proposed_evening["covered"]), ("observed", 60, 60))
+        self.assertEqual(proposed_evening["missing_ranges"], [])
+        self.assertEqual(proposed_evening["extra_ranges"], [])
         seen = {x for lo, hi in b["old_gap_artifact"]["observed_minute_spans_on_regular_grid"]
                 for x in range(lo, hi)}
         self.assertEqual(seen, set(range(825, 885)))
@@ -107,7 +126,8 @@ class BSEMuhuratCorrectionReviewTests(unittest.TestCase):
         self.assertEqual(sum(len(e["indices"]) for e in entries
                              if "2025-01-01" <= e["day"] <= "2026-12-31"), 12)
         counts = self.packet["coverage_summary"]
-        self.assertEqual(counts["remaining_unresolved_in_original_audit"], 17)
+        self.assertEqual(counts["verified_false_gap_index_days"], 2)
+        self.assertEqual(counts["remaining_unresolved_in_original_audit"], 16)
         self.assertEqual(counts["requested_2025_2026_confirmed_remaining_partial_index_days"], 12)
         self.assertIs(counts["complete_full_db_claim"], False)
 
