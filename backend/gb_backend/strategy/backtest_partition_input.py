@@ -14,6 +14,7 @@ from gb_backend.database.derivative_identity import verify_identity
 from gb_backend.database.derivative_plans import IST
 from gb_backend.database.pg_index_minutes import EPOCH, INSTRUMENTS, SOURCE, UPSTOX_SOURCE
 from gb_backend.database.reference_plans import canonical
+from gb_backend.strategy.backtest_session_grid import NOMINAL_SPANS, reviewed_pair, wall_minutes
 
 
 MAX_WINDOW_DAYS = history.MAX_PARTITIONED_CALENDAR_DAYS
@@ -55,10 +56,12 @@ def _validate_excluded(excluded, days):
         raise ValueError("invalid excluded session evidence")
 
 
-def _expected_minutes(days):
+def _expected_minutes(days, model_grids=None):
     for day in sorted(days):
-        opening = (day - EPOCH).days * 1440 + 555
-        yield from range(opening, opening + 375)
+        # Long geometry was admitted by the exact paired-session plan.
+        # The legacy path retains the nominal model grid.
+        spans = NOMINAL_SPANS if model_grids is None else model_grids[day]
+        yield from wall_minutes(day, spans)
 
 
 
@@ -182,6 +185,8 @@ def read_partitioned_saved_history(pool, body, *, today=None,
         raise ValueError("long source scope exceeds capacity profile")
     scope = dict(body, spot_source=None, option_archive="upstox_option")
     witness, reviewed, gaps = {}, set(), []
+    model_grids = {} if long_policy is not None else None
+    projections = {}
 
     def unavailable(reason, *, details=None):
         return None, dict(scope=scope.copy(), state="history_unavailable",
@@ -199,22 +204,45 @@ def read_partitioned_saved_history(pool, body, *, today=None,
             day = a
             while day <= b:
                 stamp = day.isoformat()
-                eq = reviewed_calendar_day(calendar, segment, stamp)
-                fno = reviewed_calendar_day(calendar, segment.replace("_EQ", "_FNO"), stamp)
-                witness[stamp] = [eq.get("evidence_digest"), fno.get("evidence_digest")]
-                states = (eq["status"], fno["status"])
-                if states == ("closed", "closed"):
-                    pass
-                elif "unknown" in states:
-                    gaps.append(dict(date=stamp, reason="reviewed_calendar_unavailable"))
-                elif states != ("open", "open") or not all(
-                        history._nominal_span(row["spans"]) for row in (eq, fno)):
-                    gaps.append(dict(date=stamp, reason="unsupported_or_conflicting_session"))
+                if model_grids is not None:
+                    grid = reviewed_pair(calendar, segment, stamp)
+                    witness[stamp] = list(grid.calendar_evidence)
+                    if grid.engine_supported:
+                        reviewed.add(day)
+                        model_grids[day] = grid.model_spans
+                        if grid.has_projection:
+                            projections[stamp] = grid.detail()
+                    elif grid.state == "unavailable":
+                        # Preserve the existing missing-calendar diagnostic.
+                        gaps.append(dict(date=stamp, reason=grid.reason))
+                    elif grid.state != "closed":
+                        # Retain exact source geometry and digests. A real
+                        # short/shifted/split session isn't missing candles
+                        # or a holiday, but the current model cannot admit
+                        # it without full engine/snapshot geometry support.
+                        gaps.append(grid.detail())
                 else:
-                    reviewed.add(day)
+                    eq = reviewed_calendar_day(calendar, segment, stamp)
+                    fno = reviewed_calendar_day(calendar, segment.replace("_EQ", "_FNO"), stamp)
+                    witness[stamp] = [eq.get("evidence_digest"), fno.get("evidence_digest")]
+                    states = (eq["status"], fno["status"])
+                    if states == ("closed", "closed"):
+                        pass
+                    elif "unknown" in states:
+                        gaps.append(dict(date=stamp, reason="reviewed_calendar_unavailable"))
+                    elif states != ("open", "open") or not all(
+                            history._nominal_span(row["spans"]) for row in (eq, fno)):
+                        gaps.append(dict(date=stamp, reason="unsupported_or_conflicting_session"))
+                    else:
+                        reviewed.add(day)
                 day += timedelta(days=1)
         if gaps:
-            return unavailable("calendar_unavailable")
+            # Do not read or stage a surviving prefix/suffix. The exact
+            # requested scope includes the real reviewed special session.
+            reason = ("unsupported_reviewed_session_geometry"
+                      if all(g.get("geometry_state") == "engine_unsupported" for g in gaps)
+                      else "calendar_unavailable")
+            return unavailable(reason)
         if not reviewed:
             return unavailable("no_reviewed_open_sessions")
         partitions = _partition_days(windows, reviewed)
@@ -228,7 +256,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
             for a, b, days in partitions:
                 if not days:
                     continue
-                expected = list(_expected_minutes(days))
+                expected = list(_expected_minutes(days, model_grids))
                 part_excluded = {}
                 try:
                     part = history._spot_rows(
@@ -244,7 +272,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 except (ValueError, KeyError, TypeError):
                     # The old whole-window reader rejected an invalid source
                     # altogether, not just the partition where it failed.
-                    missing = list(_expected_minutes(reviewed))
+                    missing = list(_expected_minutes(reviewed, model_grids))
                     break
                 if absent:
                     missing.extend(absent)
@@ -422,6 +450,9 @@ def read_partitioned_saved_history(pool, body, *, today=None,
             calendar_evidence=witness, reviewed_spot_minutes=len(spot),
             excluded_outside_reviewed_session=excluded,
             **({"excluded_spot_outside_reviewed_session": spot_excluded} if spot_excluded else {}),
+            # Exact F&O continuation, if any, is explicit in the source
+            # receipt instead of silently being called a full F&O grid.
+            **({"reviewed_session_projections": projections} if projections else {}),
             gaps=[])
         if typed_source:
             try:
