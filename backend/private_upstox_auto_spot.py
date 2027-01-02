@@ -27,7 +27,8 @@ MAX_RUNS = 8
 BACKLOG_START = date(2024,10,1)
 MAX_BACKLOG_CHECKS = 16
 STOP = frozenset(("account_unavailable","upstox_token_rejected","upstox_token_expired",
-                 "provider_unavailable","rate_limited"))
+                 "provider_unavailable","rate_limited","shared_upstox_budget_unavailable",
+                 "calendar_changed"))
 # Whole-day intake would duplicate known shared minutes on a partial day.
 ELIGIBLE = frozenset(("missing",))
 REPAIR = frozenset(("partial","shared_out_of_session","shared_ambiguous","private_conflict"))
@@ -256,12 +257,16 @@ def run(identity,owner,*,now=None,lookback=14,limit=4,instruments=None,preview=F
             return dict(report,state=blocked)
         stage,fresh=assess(identity,owner,pin,code,day,now)
         if stage not in ELIGIBLE or fresh!=witness:
-            report["receipts"].append(dict(instrument=code,day=day.isoformat(),
-                state=stage if stage not in ELIGIBLE else "calendar_changed"))
+            outcome=stage if stage not in ELIGIBLE else "calendar_changed"
+            # A calendar digest change or newly unreviewed session is not an
+            # ordinary gap skip; stop before advancing the persisted cursor.
+            if fresh!=witness and stage not in STOP:
+                outcome="calendar_changed"
+            report["receipts"].append(dict(instrument=code,day=day.isoformat(),state=outcome))
             if stage in REPAIR:
                 repairs.append(dict(instrument=code,day=day.isoformat(),state=stage))
-            if stage in STOP:
-                return dict(report,state=stage)
+            if outcome in STOP:
+                return dict(report,state=outcome)
             continue
         blocked=stop()
         if blocked:

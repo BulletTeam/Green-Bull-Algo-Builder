@@ -31,7 +31,7 @@ PHASE_STATES = {
     "failed", "deadline_reached", "candidate_days_unavailable",
     "target_complete", "reconciliation_unavailable", "private_archive_unavailable",
     "already_running", "state_unavailable", "calendar_stale", "scheduler_unavailable",
-    "runtime_configuration_unavailable",
+    "runtime_configuration_unavailable", "shared_upstox_budget_unavailable",
 }
 COUNTS = {
     "stored", "stored_rows", "skipped", "skipped_rows", "checked", "planned",

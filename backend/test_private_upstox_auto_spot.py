@@ -211,15 +211,17 @@ class AutomaticSpotBacklogTests(TestCase):
         self.assertEqual(self.value["next_day"],"2026-12-13")
 
     def test_provider_failure_stops_without_cursor_advance(self):
-        f=Mock(return_value={"state":"provider_unavailable"})
         def assess(_,owner,pin,code,day,now):
             return ("private_complete",GRID) if day==DAY else ("missing",GRID)
-        r=self.run_cycle(assess,f)
-        self.assertEqual(r["state"],"provider_unavailable")
-        self.assertEqual(r["attempted"],1)
-        self.assertIsNone(self.value)
-        f.assert_called_once()
-        self.assertFalse(r["coverage_verified"])
+        for fence in ("provider_unavailable","shared_upstox_budget_unavailable","calendar_changed"):
+            with self.subTest(fence=fence):
+                f=Mock(return_value={"state":fence})
+                r=self.run_cycle(assess,f)
+                self.assertEqual(r["state"],fence)
+                self.assertEqual(r["attempted"],1)
+                self.assertIsNone(self.value)
+                f.assert_called_once()
+                self.assertFalse(r["coverage_verified"])
 
     def test_review_change_no_fetch_and_preview_no_cursor_write(self):
         old=DAY-timedelta(days=1)
@@ -238,6 +240,8 @@ class AutomaticSpotBacklogTests(TestCase):
         r=self.run_cycle(racing,f)
         self.assertEqual(r["attempted"],0)
         self.assertEqual(r["receipts"][0]["state"],"calendar_changed")
+        self.assertEqual(r["state"],"calendar_changed")
+        self.assertIsNone(self.value)
         f.assert_not_called()
         self.assertFalse(r["coverage_verified"])
 

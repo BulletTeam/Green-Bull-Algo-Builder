@@ -58,6 +58,8 @@ class AutoScheduleTests(unittest.TestCase):
     def test_backlog_receipt_counts_preserved(self):
         r=auto.safe_receipt(b'{"state":"completed_bounded_cycle","backlog_checked":16,"backlog_eligible":2,"backlog_attempted":2,"backlog_wraps":1}',0)
         self.assertEqual(r["counts"],dict(backlog_checked=16,backlog_eligible=2,backlog_attempted=2,backlog_wraps=1))
+        r=auto.safe_receipt(b'{"state":"shared_upstox_budget_unavailable","attempted":1}',1)
+        self.assertEqual(r,dict(state="shared_upstox_budget_unavailable",exit_code=1,counts={"attempted":1}))
 
     def test_receipts_redact_arbitrary_fields_and_malformed_data(self):
         self.assertEqual(auto.safe_receipt(b"not json",1)["state"],"phase_receipt_invalid")
