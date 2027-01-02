@@ -1846,6 +1846,7 @@ const quantSession=(()=>{
   'charts/stress-replay',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
+  'labs/attachments/create','labs/attachments/list','labs/attachments/read','labs/attachments/delete',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
@@ -1885,7 +1886,8 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ function discardNotebookExports(){const exports=globalThis.gbVerifiedNotebookExports;if(exports instanceof Map){for(const url of exports.keys())URL.revokeObjectURL(url);exports.clear();}}
+ return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role){epoch++;discardNotebookExports();}principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;discardNotebookExports();}};
 })();
 const quantRetainedStress=quantRetainedStressController(quantSession);
 const quantUnread=(()=>{
