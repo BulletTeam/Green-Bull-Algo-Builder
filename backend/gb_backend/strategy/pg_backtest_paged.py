@@ -261,9 +261,10 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
     report_limits={} if bounded_policy is None else dict(max_report_bytes=bounded_policy.max_report_bytes,
                                                          max_summary_bytes=bounded_policy.max_summary_bytes)
     staged = trades.stage_trade_result(result, stage("trade"), discard, max_trades=max_trades, **report_limits)
+    chart_limits={} if bounded_policy is None else bounded_policy.chart_stage_limits()
     manifest = charts.stage_chart_pages(result, render_trade, stage("chart"), discard,
                max_archive_bytes=max_archive_bytes, max_charts=max_charts,
-               max_legs_per_trade=max_legs_per_trade)
+               max_legs_per_trade=max_legs_per_trade, **chart_limits)
     if ((staged.manifest.report_sha256, staged.manifest.report_bytes) !=
             (manifest.report_sha256, manifest.report_bytes)):
         raise ValueError("chart and trade report witnesses differ")
@@ -281,6 +282,7 @@ def retain_paged(transaction, owner, run_id, digest, saved, result, render_trade
         frozen, frozen_chart = _fetch_seal(c, owner, rid, attempt_id)
     if frozen != staged or frozen_chart != manifest:
         raise ValueError("frozen manifest differs from staging witness")
+    charts.validate_chart_archive_budget(frozen_chart,max_archive_bytes=max_archive_bytes,**chart_limits)
 
     def from_frozen(kind, descriptors):
         def fetch(ordinal):
