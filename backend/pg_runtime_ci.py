@@ -2043,6 +2043,10 @@ def main():
             exercise_kotak_recovery_runtime(dict(pools,workspace=wire_race_pool))
         finally:
             wire_race_pool.dispose()
+        # Exact historical repair seeds its own calendar and index bars;
+        # run after fixtures with whole-table assertions, before backup.
+        from pg_index_minutes_ci import exercise_exact_spot_repair
+        exercise_exact_spot_repair(pools)
         # Active archive witness uses its own disposable account route and
         # reviewed synthetic session, after all exact earlier count assertions.
         from test_private_upstox_active import exercise_active_archive
