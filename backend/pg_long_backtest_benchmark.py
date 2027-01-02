@@ -17,6 +17,9 @@ No production host/profile, no broker or provider calls, no automatic trigger.
 Optional GB_LONG_BACKTEST_BENCHMARK_PROFILE=bounded-35d exercises the same
 actual source/receipt/model path across >31 days and >250,000 rows with a
 smaller fixed synthetic archive. Default wide-731d is unchanged.
+Optional GB_LONG_BACKTEST_SEED_MODE=fixture-copy requires an exact fresh
+PG18 cluster and synthetic identities only. It never changes apply_plan or
+production writers; full independent source/receipt/model/report parity remains.
 The ordinary CI does not execute this workload. The cold source run alone is
 minutes; allow enough time and memory/storage on the disposable runner.
 """
@@ -99,10 +102,21 @@ def benchmark_profile(name=None):
     raise SystemExit("Unknown disposable long benchmark profile")
 
 
+def seed_mode(name=None):
+    """Only two explicit fixture seed modes; ordinary writer remains default."""
+    name=os.getenv("GB_LONG_BACKTEST_SEED_MODE","normal") if name is None else name
+    if name not in ("normal","fixture-copy"):
+        raise SystemExit("Unknown disposable benchmark seed mode")
+    if name=="fixture-copy" and any(os.getenv(key) for key in
+            ("PGHOSTADDR","PGSERVICE","PGSERVICEFILE","PGOPTIONS")):
+        raise SystemExit("Fixture COPY forbids PostgreSQL connection overrides")
+    return name
+
+
 def marker(stage,**kw):
     print(json.dumps(dict(stage=stage,maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**kw)),flush=True)
 
-def exercise(pools,admin,sample):
+def exercise(pools,admin,sample,mode="normal",cluster=None):
     import numpy as np
     from test_backtest_model_archive import model_fixture,fixture_settings,gb
     from test_derivative_archive import URL
@@ -121,7 +135,7 @@ def exercise(pools,admin,sample):
     opens=set(days);first,last=map(date.fromisoformat,(scope["first"],scope["last"]))
     assert len(days)==sample['open_days'] and len(D.t)==sample['spot_rows'] and len(D.opt)==sample['contracts']
     ingest,reader=pools["ingest"],pools["reader"]
-    marker('profile',**sample)
+    marker('profile',seed_mode=mode,**sample)
     def amount(x):return int(round(float(x)*100))
     def count(x):return int(x) if np.isfinite(x) else None
     def wall(d):return (d-spot.EPOCH).days*1440
@@ -152,6 +166,19 @@ def exercise(pools,admin,sample):
         identities[key]=(n,upstox_option_identity(f"NSE_FO|long_fixture_{expiry}_{right}_{strike:g}",
             "N50",expiry,str(strike),right,1,D.opt_contract_lot[key],"SYNTH "+right))
     expected=hashlib.sha256();rows=batches=series_done=0
+    pending=[];pending_rows=0;probe_done=False
+    if mode=="fixture-copy":
+        from pg_long_backtest_fixture_copy import (
+            MAX_COPY_ROWS, MAX_COPY_PLANS, copy_plans, readback_receipts, rollback_probe,
+        )
+        def flush():
+            nonlocal pending_rows
+            if pending:
+                persisted=copy_plans(ingest,admin,cluster,pending)
+                readback_receipts(reader,persisted)
+                pending.clear();pending_rows=0
+    elif mode!="normal":
+        raise ValueError("Unknown benchmark seed mode")
     def content(sid,r,digest):
         vals=[sid,r["ts"],r["revision_epoch"],str(r["trade_day"]),*[amount(r[k]) for k in ("open","high","low","close")],
               r["volume"],r["oi"],r["volume_zero_ambiguous"],r["oi_zero_ambiguous"],digest]
@@ -168,18 +195,48 @@ def exercise(pools,admin,sample):
                         after=None,source_native_key=native,limit=plans.MAX_PAGE,legacy_downloader_state=None),
                    observations=observations,jobs=[])
             digest=plans.report(p)["sha256"]
-            receipt=store.apply_plan(ingest,p,digest)
-            assert receipt["state"]=="imported"
-            persisted=store.batch_receipt(reader,digest)
-            assert persisted["digest"]==digest and persisted["series_id"]==sid and persisted["observation_count"]==len(observations)
+            if mode=="fixture-copy":
+                if not probe_done:
+                    rollback_probe(ingest,reader,admin,cluster,p,digest)
+                    marker("fixture_copy_rollback_verified")
+                    probe_done=True
+                if pending and (len(pending)>=MAX_COPY_PLANS or pending_rows+len(observations)>MAX_COPY_ROWS):
+                    flush()
+                pending.append((p,digest));pending_rows+=len(observations)
+                # Persist before reporting a progress checkpoint.
+                if len(pending)>=MAX_COPY_PLANS or pending_rows==MAX_COPY_ROWS:
+                    flush()
+            else:
+                receipt=store.apply_plan(ingest,p,digest)
+                assert receipt["state"]=="imported"
+                persisted=store.batch_receipt(reader,digest)
+                assert persisted["digest"]==digest and persisted["series_id"]==sid and persisted["observation_count"]==len(observations)
             for r in observations:expected.update(content(sid,r,digest))
             rows+=len(observations);batches+=1
         # Legacy archive's raw zero liquidity is not known zero.
         vol[vol==0]=np.nan;oi[oi==0]=np.nan
         series_done+=1
         if series_done%25==0 or series_done==sample['contracts']:
+            if mode=="fixture-copy":flush()
             marker('option_seed_progress',seconds=time.perf_counter()-start,rows=rows,batches=batches,
                 series=series_done,total_series=sample['contracts'])
+    if mode=="fixture-copy":
+        flush()
+        assert probe_done and not pending and pending_rows==0
+        with reader.transaction() as c:
+            receipt_totals=c.exec_driver_sql("""SELECT count(*),coalesce(sum(observation_count),0)
+                FROM gb_market.derivative_batches""").one()
+            series_count=c.exec_driver_sql("SELECT count(*) FROM gb_market.derivative_series").scalar_one()
+            generation_rows=c.exec_driver_sql("""SELECT domain,scope,day
+                FROM gb_market.backtest_source_generations
+                WHERE domain IN ('option_observation','option_series')""").all()
+        assert tuple(receipt_totals)==(batches,rows) and series_count==len(identities)
+        expected_generations={("option_observation","*",d) for d in opens}
+        expected_generations.update(("option_series","N50",date.fromisoformat(identity["expiry"]))
+            for _,identity in identities.values())
+        assert {tuple(r) for r in generation_rows}==expected_generations
+        marker("fixture_copy_receipts_verified",batches=batches,rows=rows,series=series_count,
+               generation_keys=len(generation_rows))
     assert rows==sample['option_rows'] and len(identities)==sample['contracts'] and len(D.t)==sample['spot_rows']
     expected_model=gb.replay_dataset_digest(D)
     expected_report=gb.backtest(D,fixture_settings(scope))
@@ -246,6 +303,7 @@ def exercise(pools,admin,sample):
 def main():
     local_identity=guard()
     sample=benchmark_profile(os.getenv('GB_LONG_BACKTEST_BENCHMARK_PROFILE'))
+    mode=seed_mode()
     import psycopg
     from psycopg import sql
     from sqlalchemy import URL,create_engine
@@ -262,6 +320,10 @@ def main():
         verify_local_cluster(admin,local_identity)
         if admin.execute("SELECT 1 FROM pg_database WHERE datname IN ('gb_core','gb_market')").fetchone():
             raise SystemExit("fresh disposable cluster required")
+        cluster=None
+        if mode=="fixture-copy":
+            from pg_long_backtest_fixture_copy import fresh_fixture_cluster
+            cluster=fresh_fixture_cluster(admin)
         try:
             for target,name in (("core","gb_core"),("market","gb_market")):
                 admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
@@ -279,7 +341,7 @@ def main():
                     pools[role]=RuntimePool(role,pw[role],port=args["port"],pool_size=1)
                 with psycopg.connect(dbname="gb_market",autocommit=True,**args) as market:
                     wal_before=market.execute("SELECT pg_current_wal_lsn()").fetchone()[0]
-                    exercise(pools,market,sample)
+                    exercise(pools,market,sample,mode,cluster)
                     marker("wal_bytes",bytes=str(market.execute("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(),%s::pg_lsn)",(wal_before,)).fetchone()[0]))
         finally:
             for pool in pools.values():pool.dispose()
