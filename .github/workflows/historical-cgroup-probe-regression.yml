@@ -1,0 +1,55 @@
+name: Historical capacity probe regression
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/historical-cgroup-probe-regression.yml'
+      - 'backend/gb_backend/strategy/long_backtest_worker_capacity.py'
+      - 'backend/test_long_backtest_cgroup_probe.py'
+permissions:
+  contents: read
+jobs:
+  cgroup-probe-regression:
+    if: github.repository == 'BulletTeam/Green-Bull-Algo-Builder' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/historical-cgroup-full-root-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Pure fake-sysfs positive and negative guard regressions
+        shell: bash
+        run: PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s backend -p test_long_backtest_cgroup_probe.py -v
+      - name: Genuine hosted VM and spawned process cgroup capacity probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+          from dataclasses import asdict
+          from pathlib import Path
+          from gb_backend.strategy.long_backtest_worker_capacity import probe_linux
+          
+          # Same actual kernel hierarchy and local filesystem, not an injected sample.
+          a=probe_linux(Path.cwd(),Path.cwd())
+          assert a.available_ram_bytes>0 and a.cpu_capacity_milli>0
+          assert a.local_free_bytes>0 and a.core_free_bytes>0
+          print(json.dumps({"stage":"genuine_host_capacity_probe","sample":asdict(a)}),flush=True)
+          child_code="""
+          import json
+          from dataclasses import asdict
+          from pathlib import Path
+          from gb_backend.strategy.long_backtest_worker_capacity import probe_linux
+          a=probe_linux(Path.cwd(),Path.cwd())
+          assert a.available_ram_bytes>0 and a.cpu_capacity_milli>0
+          assert a.local_free_bytes>0 and a.core_free_bytes>0
+          print(json.dumps(asdict(a)))
+          """
+          child=json.loads(subprocess.check_output([sys.executable,"-c",child_code],text=True))
+          print(json.dumps({"stage":"genuine_child_capacity_probe","sample":child}),flush=True)
+          PY
