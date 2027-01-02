@@ -49,9 +49,24 @@
         "observed_minute_spans_on_regular_grid": []
       },
       "corrected_spot_coverage": {
-        "state": "unknown_requires_correct_grid_readback",
+        "state": "exact_grid_observed_readonly_not_published",
         "expected_minutes": 60,
-        "verified_minutes": null
+        "verified_minutes": 60
+      },
+      "actual_shared_readback": {
+        "source": "upstox_spot",
+        "scope": "2024-11-01 18:00 inclusive through 19:00 exclusive IST",
+        "minute_span": [
+          1080,
+          1140
+        ],
+        "row_count": 60,
+        "distinct_minute_count": 60,
+        "duplicate_count": 0,
+        "receipt_id": "87422d31-30d0-4a9d-9380-ed5f1f6600f0",
+        "result": "Success",
+        "verified_readback_at": "2027-01-02",
+        "explanation": "All 60 possible integer wall-minute keys within the exact reviewed interval were observed. The old regular-grid audit saw zero because the real session was outside that grid."
       }
     },
     {
@@ -144,11 +159,11 @@
   ],
   "coverage_summary": {
     "original_audited_partial_index_days": 18,
-    "verified_false_gap_index_days": 1,
-    "remaining_unresolved_in_original_audit": 17,
+    "verified_false_gap_index_days": 2,
+    "remaining_unresolved_in_original_audit": 16,
     "complete_full_db_claim": false,
     "requested_2025_2026_original_audited_partial_index_days": 13,
     "requested_2025_2026_confirmed_remaining_partial_index_days": 12,
-    "notes": "2024-11-01 outside requested 2025–2026 interval remains unknown; actual DB publication and lock not verified."
+    "notes": "Both special-session false gaps verified from exact source-specific timestamp evidence. This count is limited to the original 18-row partial-day audit, not the entire requested shared/private DB coverage. Actual DB calendar supersession, publication, full two-year source coverage and lock remain unverified."
   }
 }
