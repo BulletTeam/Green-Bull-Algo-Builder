@@ -1,8 +1,8 @@
 """One isolated historical Backtest worker lane (internal, not started here).
 
-No HTTP/broker/Live/Paper/service startup. Future host wiring must supply
-historical workspace+reader pools from existing credentials in the spawned
-child, an approved completed cold profile, and a trusted owner dispatcher.
+No HTTP/broker/Live/Paper/service startup. Dedicated host wiring supplies
+historical workspace+reader pools from separate existing-role credentials,
+an approved completed cold profile, and a trusted owner dispatcher.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,7 +11,6 @@ from pathlib import Path
 from uuid import UUID
 import fcntl
 import importlib
-import importlib.util
 import json
 import multiprocessing
 from multiprocessing.reduction import DupFd
@@ -32,10 +31,13 @@ from .backtest_long_saved_policy import LongSavedBacktestPolicy
 from .pg_strategy_library import lock_active_revision, export_owned
 from ..database import backtest_source_generation as source_authority
 
-# The historical-only credential/bootstrap adapter is intentionally not
-# created by this lane. No arbitrary import path or credentials are accepted
-# from a job/request. Production startup remains a separate authorized task.
+# Fixed historical-only credential bootstrap. No arbitrary import path or
+# credentials from jobs/requests. Production startup is separate.
 _RUNTIME_FACTORY="gb_backend.strategy.long_backtest_worker_runtime"
+
+
+class HistoricalPolicyMismatch(ValueError):
+    """A queued job is bound to a different approved policy; lease rolled back."""
 
 
 @dataclass(frozen=True,slots=True)
@@ -266,16 +268,16 @@ def exclusive_slot(local_path,slot_path):
         os.close(fd)
 
 
-def _child_main(handle,supervisor_pid,lease,profile,limits,local_path,core_path):
+def _child_main(handle,supervisor_pid,lease,profile,limits,local_path,core_path,bootstrap):
     fd=None
     try:
         fd=handle.detach()
         context=WorkerContext(os.getpid(),supervisor_pid,fd)
         context.verify_isolated()
-        # No credentials/pools/tokens from the parent address space. The
-        # future dedicated adapter constructs only historical DB pools here.
+        # Spawn passes only an immutable nonsecret descriptor, and the
+        # dedicated child opens only historical DB pools.
         adapter=importlib.import_module(_RUNTIME_FACTORY)
-        deps=adapter.make_historical_dependencies()
+        deps=adapter.make_historical_dependencies(bootstrap)
         if type(deps) is not HistoricalDependencies or not callable(deps.close):
             raise ValueError("invalid historical dependency bootstrap")
         try:
@@ -335,29 +337,36 @@ def supervise_one(workspace,owner,policy,engine_sha256,profile,limits,*,local_pa
                   slot_path,lease_seconds=60,poll_seconds=0.5):
     """Private one-owner/one-slot supervisor entry; no service loop.
 
-    A missing historical credential bootstrap adapter fails before claiming
-    anything. No actual startup is part of this repository implementation.
+    Missing or disabled historical bootstrap fails before claiming anything.
+    No actual startup is part of this repository implementation.
     """
     if (type(owner) is not UUID or workspace.service!="workspace"
             or type(lease_seconds) is not int or not 3<=lease_seconds<=300
             or type(poll_seconds) not in (int,float) or not 0<poll_seconds<lease_seconds/3):
         raise ValueError("invalid historical supervisor scope")
-    if importlib.util.find_spec(_RUNTIME_FACTORY) is None:
-        raise ValueError("historical-only credential bootstrap adapter unavailable")
+    adapter=importlib.import_module(_RUNTIME_FACTORY)
+    if not adapter.enabled():
+        raise ValueError("historical worker disabled")
     with exclusive_slot(local_path,slot_path) as fd:
         if fd is None:return None
         initial=capacity.probe_linux(local_path,core_path)
         capacity.admit(profile,limits,initial,policy,engine_sha256)
+        bootstrap=adapter.preflight(engine_sha256)
+        adapter.verify_supervisor_pool(workspace,bootstrap,"workspace")
+        if not adapter.still_enabled(bootstrap):
+            raise ValueError("historical bootstrap changed")
         with workspace.workspace(owner) as c:
             claim=jobs.claim_next(c,owner,lease_seconds)
             if claim is None:return None
             job=claim["job"]
             lease=Lease(owner,UUID(job["run_id"]),claim["lease_epoch"],claim["lease_id"],lease_seconds)
             if job["policy"]!=policy.receipt():
-                jobs.fail(c,owner,lease.run_id,lease.epoch,lease.token,"invalid_input")
-                return "failed"
+                # Raising inside the transaction rolls back the lease claim
+                # and attempt increment. A different admitted policy is not
+                # proof of invalid user input.
+                raise HistoricalPolicyMismatch("queued historical policy mismatch")
         process=multiprocessing.get_context("spawn").Process(target=_child_main,
-            args=(DupFd(fd),os.getpid(),lease,profile,limits,str(local_path),str(core_path)),
+            args=(DupFd(fd),os.getpid(),lease,profile,limits,str(local_path),str(core_path),bootstrap),
             name="green-bull-historical-backtest")
         started=time.monotonic()
         next_renew=started+lease_seconds/3
@@ -367,6 +376,9 @@ def supervise_one(workspace,owner,policy,engine_sha256,profile,limits,*,local_pa
                 now=time.monotonic()
                 process.join(timeout=poll_seconds)
                 if not process.is_alive():break
+                if not adapter.still_enabled(bootstrap):
+                    _stop(process)
+                    break
                 try:
                     rss,cpu=_process_resource(process.pid)
                     capacity.check_running_capacity(initial,capacity.probe_linux(local_path,core_path),
