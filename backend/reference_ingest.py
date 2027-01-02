@@ -32,6 +32,34 @@ def source_url(source, exchange):
     return source
 
 
+def calendar_source_url(source, exchange):
+    """Accept narrowly scoped public circular locators only for calendar evidence."""
+    # Preserve the existing generic exchange URL contract everywhere else.
+    try:
+        return source_url(source, exchange)
+    except ValueError:
+        pass
+    if (not isinstance(source, str) or not 1 <= len(source) <= 2048 or
+            any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in source)):
+        raise ValueError('official exchange source URL required')
+    if exchange == 'NSE' and re.fullmatch(
+            r'https://(?:nsearchives\.nseindia\.in|www\.archive\.nseclearing\.in)'
+            r'/content/circulars/(?:CMPT|CMTR|FAOP)[0-9]+\.pdf', source):
+        return source
+    if exchange == 'BSE':
+        notice = re.fullmatch(
+            r'https://www\.bseindia\.com/markets/MarketInfo/DispNewNoticesCirculars\.aspx'
+            r'\?page=([0-9]{8})-[1-9][0-9]{0,5}', source)
+        if notice:
+            try:
+                dt.datetime.strptime(notice.group(1), '%Y%m%d')
+            except ValueError:
+                pass
+            else:
+                return source
+    raise ValueError('official exchange source URL required')
+
+
 def date_value(value, required=False):
     value = value.strip()
     if value in ('','-') and not required: return None
@@ -117,7 +145,7 @@ def parse_sessions(raw):
     for r in csv_rows(raw,{'SEGMENT','DAY','STATUS','START','END','SOURCE'}):
         segment,day,status=r['SEGMENT'],date_value(r['DAY'],True),r['STATUS']
         if segment not in SEGMENTS or status not in ('open','closed'): raise ValueError('invalid segment or status')
-        source=source_url(r['SOURCE'],segment.split('_')[0])
+        source=calendar_source_url(r['SOURCE'],segment.split('_')[0])
         spans=[]
         if status=='closed':
             if r['START'] or r['END']: raise ValueError('closed day has hours')

@@ -86,7 +86,7 @@ def _report_digest(raw, segment, day):
 
 
 def _schedule(raw):
-    from reference_ingest import csv_rows, date_value, source_url
+    from reference_ingest import csv_rows, date_value, calendar_source_url
 
     fields = {"SEGMENT", "STATUS", "VALID_FROM", "VALID_THROUGH", "START", "END", "SOURCE", "FETCHED_AT"}
     result = {segment: [] for segment in SEGMENTS}
@@ -95,7 +95,7 @@ def _schedule(raw):
         if segment not in SEGMENTS or status not in {"open", "closed"}:
             raise ValueError("invalid NSE hours evidence")
         begin, end = (date_value(row[key], True) for key in ("VALID_FROM", "VALID_THROUGH"))
-        notice = source_url(row["SOURCE"], _exchange(segment))
+        notice = calendar_source_url(row["SOURCE"], _exchange(segment))
         review = calendar_source_review(begin, dict(fetched_at=row["FETCHED_AT"], valid_from=begin, valid_through=end))
         # Exact closures may take precedence over an ordinary timetable.
         if status == "closed" and (begin != end or row["START"] or row["END"]):
@@ -207,11 +207,11 @@ def archive_calendar_plan(raw, first, last, *, now=None, fetch=None, exact_raw=N
 
 def verify_archive_review(row):
     """Validate source relationships before the append-only database write."""
-    from reference_ingest import source_url
+    from reference_ingest import calendar_source_url
     proof = row.get("archive_review")
     if not isinstance(proof, dict) or set(proof) != {"notice_url", "report_sha256"} or row["segment"] not in SEGMENTS:
         raise ValueError("invalid NSE archive evidence")
-    notice = source_url(proof["notice_url"], _exchange(row["segment"]))
+    notice = calendar_source_url(proof["notice_url"], _exchange(row["segment"]))
     sha = proof["report_sha256"]
     if row["status"] == "closed":
         if sha is not None or row["source_url"] != notice:
