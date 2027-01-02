@@ -1,0 +1,12 @@
+[Unit]
+Description=Candidate staggered private Upstox expired futures sweep (not enabled)
+# Enable only after the reviewed service uses the persistent owner-account
+# budget adapter. No existing spot/options timer is changed.
+
+[Timer]
+OnCalendar=*-*-* *:07,22,37,52:00
+Persistent=true
+AccuracySec=15s
+Unit=gb-private-upstox-futures.service
+
+# Intentionally no [Install] section pending the trusted budget adapter.

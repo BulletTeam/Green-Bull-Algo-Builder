@@ -17,7 +17,59 @@ from gb_backend.database.derivative_identity import INDICES
 from gb_backend.database.derivative_plans import completed_range, epoch_bounds
 from gb_backend.database.pg_identity import from_vault
 from gb_backend.database.pg_provision import DEFAULT_DIR
+from gb_backend.database.reference_plans import canonical, digest
 from private_upstox_intake import _binding, _review, RejectedToken
+
+
+MAX_FUTURE_SCOPE_DAYS=100  # existing bounded intake scope, not coverage evidence
+
+
+class IncompleteFutureCandles(ValueError):
+    pass
+
+
+def catalog_identity(code, key, expiry, row):
+    """Require the exact provider contract, not a guessed monthly proxy."""
+    if not isinstance(row,dict) or row.get("instrument_key")!=key:
+        raise ValueError("expired future key mismatch")
+    proof=future.contract(code,key,expiry,row.get("lot_size"),row.get("trading_symbol"))
+    if (row.get("instrument_type")!="FUT" or row.get("underlying_type")!="INDEX"
+        or row.get("underlying_key")!=INSTR[code]["key"] or row.get("expiry")!=expiry
+        or row.get("segment")!=key.split("|")[0] or row.get("exchange_token")!=key.split("|")[1]):
+        raise ValueError("expired future identity mismatch")
+    return proof
+
+
+def retained_status(pool,owner,account,binding,code,day,proof,review,*,today=None):
+    """Exact owner/account/provider series and calendar digest; never a proxy."""
+    if pool.service!="workspace" or not isinstance(owner,UUID) or not isinstance(account,UUID):
+        raise ValueError("trusted owner workspace required")
+    checked=future.verify_future(proof)
+    if checked["underlying"]!=code:
+        raise ValueError("future scope mismatch")
+    with pool.workspace(owner) as c:
+        if archive.selected_account(c,owner,account)!=binding:
+            return "account_unavailable"
+        rows=c.execute(text("""SELECT digest,payload FROM gb_private.upstox_minute_batches
+            WHERE owner_id=:u AND account_id=:a AND instrument=:code
+             AND trade_day=CAST(:day AS date) AND kind='expired_future'
+             AND (series_key=:key OR payload->'identity'->>'source_key'=:native)
+            LIMIT 3"""),dict(u=owner,a=account,code=code,day=day,
+                key=checked["series_id"],native=checked["source_key"])).mappings().all()
+    if not rows:
+        return "missing"
+    if len(rows)!=1:
+        return "archive_conflict"
+    try:
+        row=rows[0]
+        payload=row["payload"]
+        verified=archive.minute_batch(code,day,review[0],review[1],payload["rows"],
+                                      identity=checked,today=today)
+        if canonical(verified)==canonical(payload) and digest(payload)==row["digest"]:
+            return "already_stored"
+    except (KeyError,ValueError,TypeError):
+        pass
+    return "archive_conflict"
 
 
 def fetch_exact(token, subject, code, key, expiry, day, *, session_factory=requests.Session):
@@ -43,12 +95,7 @@ def fetch_exact(token, subject, code, key, expiry, day, *, session_factory=reque
         matches = [row for row in contracts if row.get("instrument_key")==key]
         if len(matches)!=1:
             raise ValueError("exact expired future not found")
-        row=matches[0]
-        proof=future.contract(code,key,expiry,row.get("lot_size"),row.get("trading_symbol"))
-        if (row.get("instrument_type")!="FUT" or row.get("underlying_type")!="INDEX"
-            or row.get("underlying_key")!=under or row.get("expiry")!=expiry
-            or row.get("segment")!=key.split("|")[0] or row.get("exchange_token")!=key.split("|")[1]):
-            raise ValueError("expired future identity mismatch")
+        proof=catalog_identity(code,key,expiry,matches[0])
         data = query(V2+"/historical-candle/"+quote(key,safe="")+"/1minute/"+day+"/"+day)
         rows = data.get("candles") if isinstance(data,dict) else None
         if not isinstance(rows,list) or len(rows)>1440:
@@ -75,14 +122,18 @@ def as_batch(code,day,review,proof,rows,*,today=None):
         if any(a<=(ts-lo)//60<b for a,b in spans):
             normalized.append([ts,*row[1:]])
     normalized.sort(key=lambda row:row[0])
+    expected=sum(b-a for a,b in spans)
+    if len(normalized)<expected and len({r[0] for r in normalized})==len(normalized):
+        raise IncompleteFutureCandles("invalid private archive row count")
     return archive.minute_batch(code,day,witness,spans,normalized,identity=checked,today=today)
 
 
-def ingest(identity,owner,code,day,expiry,key,*,today=None,fetch=fetch_exact):
+def ingest(identity,owner,code,day,expiry,key,*,today=None,fetch=fetch_exact,
+           pin=None,expected_review=None,expected_identity=None,resume=False):
     target, _ = completed_range(day,day,today)
     ex, _ = completed_range(expiry,expiry,today)
     # Preflight exact key format and bounded requested scope before any broker call.
-    if not isinstance(owner,UUID) or code not in INDICES or not 0<=(ex-target).days<=100:
+    if not isinstance(owner,UUID) or code not in INDICES or not 0<=(ex-target).days<=MAX_FUTURE_SCOPE_DAYS:
         raise ValueError("invalid expired future scope")
     future.contract_key(code,key,expiry)
     with identity.identity.transaction() as c:
@@ -93,6 +144,8 @@ def ingest(identity,owner,code,day,expiry,key,*,today=None,fetch=fetch_exact):
     review=_review(identity.market_reader,code,day,(ex,key))
     if review is None:
         return dict(state="calendar_unavailable",coverage_verified=False)
+    if expected_review is not None and review!=expected_review:
+        return dict(state="calendar_changed",coverage_verified=False)
     try:
         selection=_binding(identity,owner)
     except (OSError,ValueError):
@@ -101,18 +154,35 @@ def ingest(identity,owner,code,day,expiry,key,*,today=None,fetch=fetch_exact):
         return dict(state="account_unavailable",coverage_verified=False)
     account,subject,binding,token=selection
     del selection
+    if pin is not None and pin!=(account,binding):
+        return dict(state="account_unavailable",coverage_verified=False)
+    if expected_identity is not None:
+        expected_identity=future.verify_future(expected_identity)
+        if (expected_identity["source_key"]!=key or expected_identity["expiry"]!=expiry
+                or expected_identity["underlying"]!=code):
+            raise ValueError("unexpected future identity scope")
     pool=identity.workspaces
 
     def output(state):
         return dict(archive.status(pool,owner,account),state=state,coverage_verified=False)
 
+    if resume:
+        if expected_identity is None:
+            raise ValueError("verified future identity required to resume")
+        retained=retained_status(pool,owner,account,binding,code,day,expected_identity,review,today=today)
+        if retained!="missing":
+            return output(retained)
     try:
         proof,raw=fetch(token,subject,code,key,expiry,day)
         if not raw:
             return output(archive.report_failure(pool,owner,account,binding,"provider_empty"))
-        if proof["source_key"]!=key or proof["expiry"]!=expiry:
+        if (proof["source_key"]!=key or proof["expiry"]!=expiry
+                or (expected_identity is not None and canonical(proof)!=canonical(expected_identity))):
             raise ValueError("wrong exact future evidence")
         batch=as_batch(code,day,review,proof,raw,today=today)
+    except IncompleteFutureCandles:
+        failed=archive.report_failure(pool,owner,account,binding,"provider_unavailable")
+        return output("incomplete_candles" if failed=="provider_unavailable" else failed)
     except RejectedToken:
         return output(archive.report_failure(pool,owner,account,binding,"upstox_token_rejected"))
     except (KeyError,ValueError,TypeError,OSError,requests.RequestException):

@@ -1,0 +1,26 @@
+[Unit]
+Description=Green Bull bounded owner-private expired futures gap check (budget integration required)
+Wants=network-online.target
+After=network-online.target gb-vps-stage-pg.service gb-private-upstox-auto.service
+
+[Service]
+# REVIEW CANDIDATE ONLY: Main has no trusted persistent shared-budget bootstrap.
+# Do not install/enable as an acquisition service until that adapter invokes
+# main(..., budget_request_factory=...) in a reviewed release. The current CLI
+# exits shared_upstox_budget_unavailable before reading vault or provider.
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=/etc/green-bull/private-upstox-auto.conf
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=gb-upstox-auto
+StateDirectoryMode=0700
+WorkingDirectory=/srv/green-bull/current/backend
+ExecStart=/srv/green-bull/current/venv/bin/python /srv/green-bull/current/backend/private_upstox_auto_futures.py --owner ${GB_UPSTOX_OWNER} --directory ${GB_RUNTIME_VAULT} --pg-data-directory ${GB_POSTGRES_DIRECTORY} --state-directory /var/lib/gb-upstox-auto/futures --scheduler-state-directory /var/lib/gb-upstox-auto --scheduler-home ${GB_MARKET_SCHEDULER_HOME}
+TimeoutStartSec=100s
+KillMode=control-group
+Restart=no
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
