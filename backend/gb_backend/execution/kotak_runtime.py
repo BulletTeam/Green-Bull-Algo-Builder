@@ -88,8 +88,12 @@ def _checked_operator_order(option,original,now):
         raise ValueError()
     return dict(option=dict(option),terms=terms)
 
-def read_operator_approval(runtime_dir,now):
-    """Read one immutable, time-bounded operator approval for a saved strategy."""
+def _read_operator_document(runtime_dir,now,*,recovery_grant=None):
+    """Decode original host metadata; only the strict public reader grants entry validity.
+
+    Recovery-only metadata requires the separate current immutable grant and
+    exact original file digest. It cannot mint/extend entry authority.
+    """
     from gb_backend.brokers.kotak.kotak_egress import _public_ip
     from kotak_readonly import NeoError
     if not isinstance(now,dt.datetime) or now.utcoffset() is None:
@@ -111,10 +115,21 @@ def read_operator_approval(runtime_dir,now):
         _public_ip(value["registered_ip"])
         start=dt.datetime.fromisoformat(value["approved_at"]);end=dt.datetime.fromisoformat(value["expires_at"])
         if (start.utcoffset() is None or end.utcoffset() is None
-                or not 0<(end-start).total_seconds()<=MAX_WINDOW_SECONDS or not start<=now<end
+                or not 0<(end-start).total_seconds()<=MAX_WINDOW_SECONDS
                 or start.astimezone(IST).date()!=now.astimezone(IST).date()
                 or end.astimezone(IST).date()!=now.astimezone(IST).date()):
             raise ValueError()
+        if recovery_grant is None:
+            if not start<=now<end:raise ValueError()
+        else:
+            from .kotak_recovery_grant import RecoveryGrant
+            if (not isinstance(recovery_grant,RecoveryGrant)
+                    or not start<=recovery_grant.issued_at<=now<recovery_grant.recover_until
+                    or end!=recovery_grant.entry_until
+                    or (value["owner_id"],value["account_id"],value["strategy_id"],value["strategy_revision"])!=
+                       (recovery_grant.owner_id,recovery_grant.account_id,recovery_grant.strategy_id,recovery_grant.strategy_revision)
+                    or sha256(raw).hexdigest()!=recovery_grant.entry_hash):
+                raise ValueError()
         if "position_lifecycle" in value:
             cert=value["position_lifecycle"]
             if (not isinstance(cert,dict) or set(cert)!={"source","build_revision","verified_at","proofs"}
@@ -145,6 +160,11 @@ def read_operator_approval(runtime_dir,now):
     return value,sha256(raw).digest()
 
 
+def read_operator_approval(runtime_dir,now):
+    """Strict unexpired 15-minute entry authority. No recovery exceptions."""
+    return _read_operator_document(runtime_dir,now)
+
+
 class KotakExecutorRuntime:
     """Single operator-approved account/session; credentials stay in the vault."""
 
@@ -158,12 +178,51 @@ class KotakExecutorRuntime:
         self._approval_digest=None
         self._credential_digest=None
         self._mapping=None
+        self._recovery_build=None
+        self._recovery_grant_hash=None
+
+    def configure_recovery_authority(self,build_revision):
+        """Trusted host only, before priming an authorized executor."""
+        if self._session is not None or not isinstance(build_revision,str) or not re.fullmatch(r"[0-9a-f]{40}",build_revision):
+            raise Denied("kotak_recovery_build_unverified")
+        self._recovery_build=build_revision
+        self._pair()
+
+    def _pair(self,c=None,owner=None):
+        from .kotak_recovery_grant import read_recovery_grant,read_bound_recovery_grant,mapping_fingerprint
+        from .pg_order_lifecycle import q
+        if self._recovery_build is None:raise Denied("kotak_recovery_grant_required")
+        now=self.clock()
+        grant=read_recovery_grant(self.runtime_dir,now)
+        approval,digest=_read_operator_document(self.runtime_dir,now,recovery_grant=grant)
+        cert=approval.get("position_lifecycle")
+        if (grant.build_revision!=self._recovery_build or not isinstance(cert,dict)
+                or cert.get("build_revision")!=self._recovery_build
+                or self._recovery_grant_hash is not None and grant.permit_hash!=self._recovery_grant_hash
+                or self._mapping is not None and mapping_fingerprint(self._mapping)!=grant.mapping_hash):
+            raise Denied("kotak_recovery_grant_scope_changed")
+        # Recovery-only restart before any login must locate the exact already
+        # bound run. No persisted run means no expired-entry startup authority.
+        if now>=grant.entry_until:
+            def verify_bound(conn):
+                run_id=q(conn,"SELECT run_id FROM gb_private.kotak_recovery_grants WHERE owner_id=:u AND grant_id=:g",u=grant.owner_id,g=grant.grant_id).scalar()
+                if run_id is None:raise Denied("kotak_recovery_grant_unavailable")
+                read_bound_recovery_grant(conn,grant.owner_id,run_id,grant,now,entry_hash=digest.hex(),mapping_hash=grant.mapping_hash,build_revision=self._recovery_build)
+                from .kotak_recovery_policy import require_current_horizon
+                require_current_horizon(conn,self.auth.market_reader,grant.owner_id,run_id,grant,now,entry=False)
+            if c is not None:
+                if owner!=grant.owner_id:raise Denied("kotak_recovery_grant_scope_changed")
+                verify_bound(c)
+            else:
+                with self.auth.paper_worker_workspace(grant.owner_id) as conn:verify_bound(conn)
+        return grant,approval,digest
 
     def require_position_release_proof(self,build_revision,*,primed=False):
         """Require real operator review of this deployed build, not a flag."""
         if not isinstance(build_revision,str) or not re.fullmatch(r"[0-9a-f]{40}",build_revision):
             raise Denied("kotak_position_release_build_unverified")
-        approval,digest=read_operator_approval(self.runtime_dir,self.clock())
+        if self._recovery_build is not None:_,approval,digest=self._pair()
+        else:approval,digest=read_operator_approval(self.runtime_dir,self.clock())
         entry=approval.get("position_lifecycle")
         if not isinstance(entry,dict) or entry.get("build_revision")!=build_revision:
             raise Denied("kotak_position_release_evidence_required")
@@ -184,7 +243,9 @@ class KotakExecutorRuntime:
         from gb_backend.brokers.kotak.kotak_instruments import read_strategy_contract_mappings
         if self._session is not None:raise Denied("kotak_executor_already_primed")
         if self.auth.broker_key is None:raise Denied("broker_vault_unavailable")
-        approval,digest=read_operator_approval(self.runtime_dir,self.clock())
+        grant=None
+        if self._recovery_build is not None:grant,approval,digest=self._pair()
+        else:approval,digest=read_operator_approval(self.runtime_dir,self.clock())
         owner,account=approval["owner_id"],approval["account_id"]
         ucc,envelope=self._account(owner,account)
         try:
@@ -208,8 +269,13 @@ class KotakExecutorRuntime:
             mapping=read_strategy_contract_mappings(session,lease.base,auth_args[0],list(canonicals.values()),
                 today=self.clock().astimezone(IST).date())
             if set(mapping)!=set(canonicals):raise Denied("kotak_executor_contract_coverage_invalid")
-            if (self._account(owner,account)!=(ucc,envelope)
-                    or read_operator_approval(self.runtime_dir,self.clock())[1]!=digest):
+            if grant is not None:
+                from .kotak_recovery_grant import mapping_fingerprint
+                current,_,latest_digest=self._pair()
+                if current!=grant or mapping_fingerprint(mapping)!=grant.mapping_hash:
+                    raise Denied("kotak_recovery_grant_scope_changed")
+            else:latest_digest=read_operator_approval(self.runtime_dir,self.clock())[1]
+            if self._account(owner,account)!=(ucc,envelope) or latest_digest!=digest:
                 raise Denied("kotak_executor_approval_changed")
         except Exception:
             with suppress(Exception):session.close()
@@ -221,9 +287,18 @@ class KotakExecutorRuntime:
         self._approval_digest=digest
         self._credential_digest=sha256(envelope).digest()
         self._mapping=dict(mapping)
+        if grant is not None:self._recovery_grant_hash=grant.permit_hash
 
     def context(self,owner,account):
+        # Strict entry context; the recovery-only reader is an independent port.
         approval,digest=read_operator_approval(self.runtime_dir,self.clock())
+        if self._recovery_build is not None:
+            grant,_,current_digest=self._pair()
+            if current_digest!=digest or self.clock()>=grant.entry_until:
+                raise Denied("kotak_entry_approval_expired")
+        return self._context(owner,account,approval,digest)
+
+    def _context(self,owner,account,approval,digest):
         if (owner!=approval["owner_id"] or account!=approval["account_id"]
                 or self._session is None or digest!=self._approval_digest):
             raise Denied("kotak_executor_approval_changed")
@@ -234,12 +309,48 @@ class KotakExecutorRuntime:
             registered_ip=approval["registered_ip"],contract_mappings={key:dict(value) for key,value in self._mapping.items()},
             broker_whitelist_verified=True,operator_approved=True)
 
+    def check_bound_grant(self,c,owner,run_id,*,entry_action=False,recovery_action=False):
+        from .kotak_recovery_grant import read_bound_recovery_grant,mapping_fingerprint
+        from .kotak_recovery_policy import require_current_horizon
+        grant,_,digest=self._pair(c,owner)
+        now=self.clock()
+        result=read_bound_recovery_grant(c,owner,run_id,grant,now,entry_hash=digest.hex(),
+            mapping_hash=mapping_fingerprint(self._mapping),build_revision=self._recovery_build)
+        if entry_action:
+            if not result["entry_window_open"]:raise Denied("kotak_entry_approval_expired")
+            require_current_horizon(c,self.auth.market_reader,owner,run_id,grant,now,entry=True)
+        if recovery_action:
+            require_current_horizon(c,self.auth.market_reader,owner,run_id,grant,now,entry=False)
+        return result
+
+    def pin_entry_grant(self,c,owner,run_id,template):
+        from .kotak_recovery_grant import pin_recovery_grant,mapping_fingerprint
+        from .kotak_recovery_policy import pin_reviewed_horizon
+        from gb_backend.workspace.kotak import _saved_execution_identity
+        grant,approval,digest=self._pair(c,owner)
+        now=self.clock()
+        if (owner!=grant.owner_id or now>=grant.entry_until or self._session is None
+                or self._approval_digest!=digest or self._recovery_grant_hash!=grant.permit_hash
+                or sha256(_saved_execution_identity(c,owner,grant.account_id)[1]).digest()!=self._credential_digest):
+            raise Denied("kotak_entry_approval_expired")
+        pin_recovery_grant(c,owner,run_id,grant,now,entry_hash=digest.hex(),
+            mapping_hash=mapping_fingerprint(self._mapping),build_revision=self._recovery_build)
+        pin_reviewed_horizon(c,self.auth.market_reader,owner,run_id,grant,template,[order["option"] for order in approval["orders"]],now)
+
+    def recovery_context(self,owner,account,run_id):
+        with self.auth.paper_worker_workspace(owner) as c:
+            grant,approval,digest=self._pair(c,owner)
+            if (owner,account)!=(grant.owner_id,grant.account_id):raise Denied("kotak_recovery_grant_scope_changed")
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+        return self._context(owner,account,approval,digest)
+
     def _strategy_approval(self,owner,account,run_id):
         from .pg_order_lifecycle import q,_live_run
         approval,digest=read_operator_approval(self.runtime_dir,self.clock())
         if owner!=approval["owner_id"] or account!=approval["account_id"] or digest!=self._approval_digest:
             raise Denied("kotak_executor_approval_changed")
         with self.auth.paper_worker_workspace(owner) as c:
+            if self._recovery_build is not None:self.check_bound_grant(c,owner,run_id,entry_action=True)
             run=_live_run(c,owner,run_id)
             row=q(c,"""SELECT strategy_id,strategy_revision FROM gb_private.strategy_runs
                WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
@@ -247,6 +358,21 @@ class KotakExecutorRuntime:
                 or row["strategy_revision"]!=approval["strategy_revision"]):
             raise Denied("kotak_operator_strategy_not_approved")
         return approval
+
+    def recovery_terms(self,owner,account,run_id,candidate):
+        """Prepare only exact known residual identity; no stale price or send permit."""
+        from .kotak_recovery_policy import exact_recovery_candidate
+        with self.auth.paper_worker_workspace(owner) as c:
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+            known=exact_recovery_candidate(c,owner,run_id,candidate)
+            if known["account"]!=account:raise Denied("kotak_recovery_scope_changed")
+            contract=known["contract"];key=(contract["exchange"],contract["trading_symbol"])
+            if not isinstance(self._mapping,dict) or key not in self._mapping:
+                raise Denied("kotak_recovery_mapping_changed")
+            terms=dict(symbol=contract["trading_symbol"],exchange=contract["exchange"],segment="FNO",product="MIS",
+                side=known["side"],quantity=known["quantity"],session_day=self.clock().astimezone(IST).date().isoformat())
+            terms["reference"]=_quote_reference(run_id,terms)
+            return terms
 
     def approved_terms(self,owner,account,run_id,candidate):
         approval=self._strategy_approval(owner,account,run_id)
@@ -269,6 +395,14 @@ class KotakExecutorRuntime:
                 or not isinstance(now,dt.datetime) or now.utcoffset() is None
                 or not 0<=(self.clock()-now).total_seconds()<=5):
             return None
+        if self._recovery_build is not None:
+            from .pg_order_lifecycle import read_live_attempt
+            with self.auth.paper_worker_workspace(owner) as c:
+                row=read_live_attempt(c,owner,attempt_id)
+                if row["run_id"]!=run_id or row["account_id"]!=account:return None
+                recovery=action=="cancel" or row["event_index"]>0
+            if recovery:
+                return self._certify_recovery(owner,account,run_id,attempt_id,claim_id,action,terms,contract,evidence,egress,now)
         approval=self._strategy_approval(owner,account,run_id)
         self.context(owner,account)
         if (action not in ("submit","cancel") or not isinstance(terms,dict) or not isinstance(contract,dict)
@@ -294,6 +428,127 @@ class KotakExecutorRuntime:
         except (ArithmeticError,KeyError,TypeError,ValueError):
             return None
         return dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True)
+
+    def _certify_recovery(self,owner,account,run_id,attempt_id,claim_id,action,terms,native,evidence,egress,now):
+        from decimal import Decimal
+        from .kotak_recovery_policy import exact_recovery_candidate,exact_cancel_order
+        from .pg_order_lifecycle import q,read_live_attempt,live_account_risk_scope
+        from gb_backend.workspace.kotak import _saved_execution_identity
+        from .kotak_readiness import kotak_broker_evidence_fresh
+        if (action not in ("submit","cancel") or not isinstance(terms,dict) or not isinstance(native,dict)
+                or not isinstance(evidence,dict) or not isinstance(egress,dict)
+                or egress.get("configured_ip_matches") is not True
+                or egress.get("session_opened_by_this_executor") is not True):
+            return None
+        with self.auth.paper_worker_workspace(owner) as c:
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+            if (self._session is None or sha256(_saved_execution_identity(c,owner,account)[1]).digest()!=self._credential_digest):
+                return None
+            item=read_live_attempt(c,owner,attempt_id)
+            if item["run_id"]!=run_id or item["account_id"]!=account:return None
+            if action=="cancel":
+                known=exact_cancel_order(c,owner,run_id,attempt_id,self.clock(),claim_id=claim_id)
+                if known["terms"]!=terms:return None
+            else:
+                candidate=dict(leg_id=str(item["leg_id"]),contract=item["contract"],side=terms.get("side"),quantity=terms.get("quantity"))
+                known=exact_recovery_candidate(c,owner,run_id,candidate,attempt_id=attempt_id)
+                if item["terms"]!=terms:return None
+                claimed=q(c,"""SELECT d.claimed_at FROM gb_private.broker_dispatch_claims d
+                    WHERE d.owner_id=:u AND d.attempt_id=:a AND d.claim_id=:claim
+                    AND NOT EXISTS(SELECT 1 FROM gb_private.broker_dispatch_outcomes o
+                        WHERE o.owner_id=d.owner_id AND o.attempt_id=d.attempt_id)""",
+                    u=owner,a=attempt_id,claim=claim_id).scalar()
+                if not isinstance(claimed,dt.datetime) or not 0<=(self.clock()-claimed).total_seconds()<=5:return None
+                risk=evidence.get("risk");preflight=evidence.get("preflight")
+                if (evidence.get("recovery_only") is not True or evidence.get("state")!="review_passed"
+                        or evidence.get("account_id")!=str(account) or evidence.get("run_id")!=str(run_id)
+                        or not isinstance(risk,dict) or risk.get("blockers")!=[]
+                        or risk.get("risk_reducing") is not True or risk.get("new_exposure_quantity")!=0
+                        or not isinstance(preflight,dict) or preflight.get("side")!=terms["side"]
+                        or type(preflight.get("quantity")) is not int or preflight.get("quantity")!=terms["quantity"]
+                        or Decimal(preflight.get("limit_price"))!=Decimal(terms["limit_price"])
+                        or preflight.get("reference") not in (terms["reference"],_quote_reference(run_id,terms))
+                        or not kotak_broker_evidence_fresh(evidence,self.clock())):
+                    return None
+                scope=live_account_risk_scope(c,owner,account,run_id,terms["session_day"],ignore_attempt=attempt_id)
+                if scope["digest"]!=evidence.get("account_risk_digest"):return None
+            mapping=self._mapping.get((terms["exchange"],terms["symbol"]))
+            if (mapping is None or any(native.get(k)!=mapping.get(k) for k in ("provider","instrument_key","trading_symbol"))):
+                return None
+        return dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True)
+
+    def permit_recovery_claim(self,c,owner,run_id,attempt_id,report,now):
+        from decimal import Decimal
+        from .kotak_recovery_policy import RecoveryClaimProof,exact_recovery_candidate
+        from .pg_order_lifecycle import read_live_attempt,live_account_risk_scope
+        from .kotak_readiness import kotak_broker_evidence_fresh
+        grant,_,_=self._pair(c,owner)
+        self.check_bound_grant(c,owner,run_id,recovery_action=True)
+        item=read_live_attempt(c,owner,attempt_id)
+        terms=item["terms"]
+        candidate=dict(leg_id=str(item["leg_id"]),contract=item["contract"],side=terms["side"],quantity=terms["quantity"])
+        exact_recovery_candidate(c,owner,run_id,candidate,attempt_id=attempt_id)
+        if not isinstance(report,dict):raise Denied("kotak_recovery_claim_proof_invalid")
+        risk=report.get("risk");preflight=report.get("preflight")
+        if (report.get("recovery_only") is not True or report.get("state")!="review_passed"
+                or report.get("account_id")!=str(item["account_id"]) or report.get("run_id")!=str(run_id)
+                or not isinstance(risk,dict) or risk.get("blockers")!=[]
+                or risk.get("risk_reducing") is not True or risk.get("new_exposure_quantity")!=0
+                or not isinstance(preflight,dict) or preflight.get("side")!=terms["side"]
+                or type(preflight.get("quantity")) is not int or preflight.get("quantity")!=terms["quantity"]
+                or Decimal(preflight.get("limit_price"))!=Decimal(terms["limit_price"])
+                or not kotak_broker_evidence_fresh(report,now)):
+            raise Denied("kotak_recovery_claim_proof_invalid")
+        scope=live_account_risk_scope(c,owner,item["account_id"],run_id,terms["session_day"],ignore_attempt=attempt_id)
+        if scope["digest"]!=report.get("account_risk_digest"):raise Denied("kotak_recovery_claim_basis_changed")
+        return RecoveryClaimProof(owner,item["account_id"],run_id,attempt_id,grant.permit_hash,
+            scope["digest"],dt.datetime.fromisoformat(report["oldest_broker_observed_at"]))
+
+    def permit_recovery_cancel(self,c,owner,run_id,attempt_id,now):
+        from .kotak_recovery_policy import exact_cancel_order
+        self.check_bound_grant(c,owner,run_id,recovery_action=True)
+        exact_cancel_order(c,owner,run_id,attempt_id,now)
+
+    def finish_verified_flat(self,owner,run_id):
+        """Read the actual same-account books independently; publish only exact flat evidence."""
+        from .pg_order_lifecycle import require_active_live_run,read_live_run_state,live_account_risk_scope
+        from .kotak_recovery_policy import commit_verified_flat
+        from .kotak_readiness import review_executor_flat
+        from gb_backend.workspace.kotak import _saved_execution_identity
+        from broker_vault import decrypt_token
+        with self.auth.paper_worker_workspace(owner) as c:
+            grant,approval,digest=self._pair(c,owner)
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+            run=require_active_live_run(c,owner,run_id)
+            state=read_live_run_state(c,owner,run_id)
+            account=run["execution_account_id"]
+            if not run["stop_requested"] or state["pending_bindings"] or any(leg["remaining_quantity"] for leg in state["legs"]):
+                raise Denied("kotak_recovery_grant_not_flat")
+            basis=live_account_risk_scope(c,owner,account,run_id,state["session_day"])
+            ucc,envelope=_saved_execution_identity(c,owner,account)
+            if self._session is None or sha256(envelope).digest()!=self._credential_digest:
+                raise Denied("kotak_recovery_grant_scope_changed")
+            mapping={key:dict(value) for key,value in self._mapping.items()}
+        try:
+            consumer=decrypt_token(self.auth.broker_key,owner,account,"kotak",envelope)
+            proof=review_executor_flat(self._lease,self._session,consumer,approval["registered_ip"],
+                account_id=account,account_ucc=ucc,observations=basis["observations"],catalog=mapping,clock=self.clock)
+        except Exception as exc:
+            from kotak_readonly import NeoError
+            if isinstance(exc,(NeoError,ValueError,TypeError,KeyError)):
+                raise Denied("kotak_broker_flat_evidence_required") from None
+            raise
+        with self.auth.paper_worker_workspace(owner) as c:
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+            if _saved_execution_identity(c,owner,account)!=(ucc,envelope):
+                raise Denied("kotak_recovery_grant_scope_changed")
+            return commit_verified_flat(c,owner,run_id,dict(proof,run_id=str(run_id),basis_digest=basis["digest"]),self.clock())
+
+    def recovery_exit_catalog(self,owner,run_id):
+        from .live_dispatch import _groww_exit_catalog
+        with self.auth.paper_worker_workspace(owner) as c:
+            self.check_bound_grant(c,owner,run_id,recovery_action=True)
+        return _groww_exit_catalog()
 
     def canonical_exit_catalog(self,owner):
         """Return the designated canonical data catalog, never an execution fallback."""

@@ -38,6 +38,9 @@ class RecoveryGrant:
     entry_until: dt.datetime
     recover_until: dt.datetime
     permit_hash: str
+    broker_cutoff: dt.datetime | None = None
+    broker_cutoff_digest: str | None = None
+    broker_verified_at: dt.datetime | None = None
 
 
 def _aware(now):
@@ -64,20 +67,33 @@ def read_recovery_grant(runtime_dir, now):
     raw=_read_private(Path(runtime_dir)/FILENAME)
     try:
         doc=json.loads(raw,object_pairs_hook=_json_object,parse_constant=_reject_json_constant)
-        if not isinstance(doc,dict) or set(doc)!=KEYS or doc["source"]!=SOURCE:
+        if not isinstance(doc,dict) or set(doc) not in (KEYS,KEYS|{"broker_session"}) or doc["source"]!=SOURCE:
             raise ValueError("invalid scope")
         issued,entry,end=(_aware(dt.datetime.fromisoformat(doc[k]))
                          for k in ("issued_at","entry_until","recover_until"))
         local=now.astimezone(IST)
         if (not issued<=now<end or not 0<(entry-issued).total_seconds()<=900
                 or not entry<end or not 0<(end-issued).total_seconds()<=28800
-                or any(t.astimezone(IST).date()!=local.date() for t in (issued,entry,end))
-                or end.astimezone(IST).time()>dt.time(15,30)):
+                or any(t.astimezone(IST).date()!=local.date() for t in (issued,entry,end))):
+            # Exact supported session cutoff is pinned independently before entry.
             raise ValueError("invalid recovery window")
+        cutoff=proof_hash=verified=None
+        if "broker_session" in doc:
+            session=doc["broker_session"]
+            if (not isinstance(session,dict) or set(session)!={"source","cutoff","evidence_sha256","verified_at"}
+                    or session["source"]!="operator_verified_same_account_session"):
+                raise ValueError("invalid broker session proof")
+            cutoff=_aware(dt.datetime.fromisoformat(session["cutoff"]))
+            verified=_aware(dt.datetime.fromisoformat(session["verified_at"]))
+            proof_hash=_hex(session["evidence_sha256"],64)
+            if (not end<=cutoff or cutoff.astimezone(IST).date()!=local.date()
+                    or verified.astimezone(IST).date()!=local.date() or not verified<=issued
+                    or cutoff.second!=0 or cutoff.microsecond!=0):
+                raise ValueError("invalid reviewed broker cutoff")
         return RecoveryGrant(*(_uid(doc[k]) for k in ("grant_id","owner_id","account_id","strategy_id")),
             _hex(doc["strategy_revision"],64),_hex(doc["build_revision"],40),
             _hex(doc["entry_hash"],64),_hex(doc["mapping_hash"],64),issued,entry,end,
-            sha256(raw).hexdigest())
+            sha256(raw).hexdigest(),cutoff,proof_hash,verified)
     except (ValueError,TypeError,KeyError,ArithmeticError,UnicodeError,AttributeError):
         raise Denied("kotak_recovery_grant_invalid") from None
 
@@ -179,10 +195,11 @@ def close_recovery_grant(c,owner,run_id,now,*,reason):
         if (run["status"]!="stopped" or not run["stop_requested"] or state["pending_bindings"]
                 or any(leg["remaining_quantity"] for leg in state["legs"])):
             raise Denied("kotak_recovery_grant_not_flat")
-        # A locally flat ledger is not independently verified flat at Kotak.
-        # Foundation intentionally cannot terminalize on that claim. A later
-        # recovery integration must supply actual same-account broker evidence.
-        raise Denied("kotak_recovery_flat_broker_evidence_required")
+        proof=q(c,"""SELECT observed_at,verified_at FROM gb_private.kotak_recovery_flat_evidence
+            WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
+        if (proof is None or not proof["observed_at"]<=proof["verified_at"]<=now
+                or not 0<=(now-proof["observed_at"]).total_seconds()<=5):
+            raise Denied("kotak_recovery_flat_broker_evidence_required")
     elif reason!="revoked":
         raise ValueError("invalid terminal reason")
     result=q(c,"""INSERT INTO gb_private.kotak_recovery_grant_terminal(owner_id,run_id,reason,closed_at)

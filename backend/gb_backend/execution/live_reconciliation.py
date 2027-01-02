@@ -83,7 +83,11 @@ def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
     local=now.astimezone(IST);minute=local.hour*60+local.minute
     if local.date().isoformat()!=state["session_day"]:return result("session_changed")
     if state["pending_bindings"]:return result("pending_reconciliation",pending_bindings=state["pending_bindings"])
-    if not 555<=minute<930:return result("outside_regular_session")
+    if not 555<=minute<930:
+        if not (state.get("basket_abort_requested") and run["snapshot"].get("_certified_execution_provider")=="kotak"):
+            return result("outside_regular_session")
+        from .kotak_recovery_policy import durable_recovery_window
+        if not durable_recovery_window(c,owner,run_id,now):return result("outside_reviewed_recovery_session")
     common=dict(now=now,catalog=catalog,limit_evidence=limit_evidence)
     if state.get("basket_abort_requested"):
         return reserve_basket_recovery_close(c,owner,run_id,**common)
@@ -289,10 +293,17 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
                 check(connection,account)
                 return True
             authority["verify_active_execution"]=verify_executor
-        return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
+        registered=register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
             strategy_revision=strategy_revision,dataset_digest=digest,
             instrument=template["instrument"],name=template["name"],route=route,
             session_day=session_day.isoformat(),active=active,chart_only=chart_only,**authority)
+        if active and route.get("providers",{}).get("execution_account_id")=="kotak":
+            pin=getattr(auth,"pin_kotak_recovery_grant",None)
+            if not callable(pin):raise Denied("kotak_recovery_grant_required")
+            # Same owner-lock registration transaction; no run or grant survives
+            # a failed reviewed horizon, exact binding or expired entry check.
+            pin(c,owner,run_id,dict(template,settings=st))
+        return registered
 
 
 def prepare_saved_live_bundle(auth,owner,run_id,now,*,audit_market_scope=None):
@@ -582,9 +593,9 @@ def drive_active_live_run(auth,owner,run_id):
     External provider/depth and account-wide risk certification are mandatory.
     """
     from .pg_order_lifecycle import (require_active_live_run,read_live_run_state,
-        finish_active_live_stop,read_live_attempt,read_observed_order,request_active_live_stop,q)
+        finish_active_live_stop,read_live_attempt,read_observed_order,request_active_live_stop,retire_unsubmitted_entry,q)
     from .live_dispatch import (active_execution_adapter,live_runtime_available,
-        submit_reserved_live_attempt,cancel_reserved_live_attempt,read_cancel_state)
+        submit_reserved_live_attempt,cancel_reserved_live_attempt,read_cancel_state,dispatch_state)
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     with auth.paper_worker_workspace(owner) as c:
         run=require_active_live_run(c,owner,run_id)
@@ -595,18 +606,33 @@ def drive_active_live_run(auth,owner,run_id):
         if state["account_id"]!=str(run["execution_account_id"]):
             raise Denied("execution_account_changed")
         stopping=run["stop_requested"]
+        if provider=="kotak" and not stopping:
+            reason=None
+            try:
+                if not adapter.entry_window_open(c,run_id):reason="entry_approval_expired"
+            except Denied:reason="entry_grant_unavailable"
+            if reason is not None:
+                request_active_live_stop(c,owner,run_id,now,reason=reason)
+                stopping=True
+                state=read_live_run_state(c,owner,run_id)
         emergency=q(c,"""SELECT emergency_latched FROM gb_private.execution_safety
             WHERE owner_id=:u AND account_id=:a""",u=owner,a=run["execution_account_id"]).scalar()
         if emergency and not stopping:
             stopped=request_active_live_stop(c,owner,run_id,now)
             if stopped["checkpoint_status"]=="stopped":return dict(run_id=str(run_id),state="stopped")
             stopping=True
-        if stopping and finish_active_live_stop(c,owner,run_id,now):
+        if stopping and provider!="kotak" and finish_active_live_stop(c,owner,run_id,now):
             return dict(run_id=str(run_id),state="stopped")
     if state["session_day"]!=now.astimezone(IST).date().isoformat():
         return dict(run_id=str(run_id),state="session_changed")
     if state["pending_bindings"]:
         attempt=UUID(state["pending_bindings"][0])
+        if stopping and provider=="kotak":
+            with auth.paper_worker_workspace(owner) as c:
+                item=read_live_attempt(c,owner,attempt)
+                if item["event_index"]==0 and dispatch_state(c,owner,attempt)["state"]=="not_claimed":
+                    retire_unsubmitted_entry(c,owner,attempt,clock())
+                    return dict(run_id=str(run_id),state="local_never_dispatched")
         adapter.reconcile(owner,run_id,attempt)
         # A DAY order may remain open well beyond the decision minute. Never
         # issue another attempt until terminal fill/cancel evidence arrives.
@@ -633,11 +659,16 @@ def drive_active_live_run(auth,owner,run_id):
     # even when historical strategy candles are missing. The same serial
     # recovery reservation still uses exact catalog and actual broker fills.
     if stopping:
+        if provider=="kotak" and not any(leg["remaining_quantity"] for leg in state["legs"]):
+            try:
+                if adapter.finish_verified_flat(run_id):return dict(run_id=str(run_id),state="stopped")
+            except Denied:pass
+            return dict(run_id=str(run_id),state="broker_flat_evidence_unavailable")
         with auth.paper_worker_workspace(owner) as c:
             row,_,_,fence=_saved_market_scope(c,owner,run_id)
             if row["route_binding"]!=run["route_binding"]:
                 raise Denied("execution_route_changed")
-        catalog=adapter.exit_catalog()
+        catalog=adapter.exit_catalog(run_id) if provider=="kotak" else adapter.exit_catalog()
         minute=_minute(now)
         bundle=dict(engine=None,route=row["route_binding"],catalog=catalog,samples={})
     else:

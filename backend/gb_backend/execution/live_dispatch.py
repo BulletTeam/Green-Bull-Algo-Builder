@@ -19,7 +19,7 @@ from .execution_safety import describe,policy_blockers,stress_entry_boundary,val
 from .pg_order_lifecycle import q,read_live_attempt
 
 
-def claim_dispatch(c,owner,attempt_id,claim_id,now):
+def claim_dispatch(c,owner,attempt_id,claim_id,now,*,recovery_proof=None):
     """Commit BEFORE transport; an existing claim is never a send permit."""
     if not isinstance(claim_id,UUID) or not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid dispatch claim")
@@ -46,6 +46,15 @@ def claim_dispatch(c,owner,attempt_id,claim_id,now):
     with localcontext() as ctx:
         ctx.prec=40
         blockers=policy_blockers(describe(row),terms["quantity"],Decimal(terms["limit_price"])*terms["quantity"])
+    if recovery_proof is not None:
+        from .kotak_recovery_policy import verify_recovery_claim_proof
+        verify_recovery_claim_proof(c,owner,attempt,attempt_id,recovery_proof,now)
+        # Emergency latch is never relaxed for entry/new risk. The dedicated
+        # recovery proof independently binds a known existing residual and the
+        # fresh actual account basis under this same lock. All other configured
+        # quantity/gross/policy blockers remain in force.
+        if run["stop_requested"] and attempt["event_index"]>0:
+            blockers=[blocker for blocker in blockers if blocker!="emergency_latched"]
     if blockers:raise Denied(blockers[0])
     q(c,"""INSERT INTO gb_private.broker_dispatch_claims(owner_id,attempt_id,claim_id)
         VALUES(:u,:a,:c)""",u=owner,a=attempt_id,c=claim_id)
@@ -144,8 +153,11 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None,pass
     claim_id=uuid4()
     with workspace(owner) as c:
         now=clock()
-        if authorize is not None:authorize(c,now)
-        attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
+        decision=authorize(c,now) if authorize is not None else None
+        from .kotak_recovery_policy import RecoveryClaimProof
+        recovery_proof=decision if isinstance(decision,RecoveryClaimProof) else None
+        if recovery_proof is not None:now=clock()
+        attempt=claim_dispatch(c,owner,attempt_id,claim_id,now,**({"recovery_proof":recovery_proof} if recovery_proof is not None else {}))
     start=_sample_adapter_clock()
     try:
         args=(owner,attempt["account_id"],attempt["terms"])
@@ -177,6 +189,9 @@ def live_runtime_available(auth,*,provider=None):
             and all(callable(getattr(auth,name,None)) for name in (
                 "certified_kotak_executor_context","read_approved_kotak_strategy_terms",
                 "read_certified_kotak_exit_catalog","certify_kotak_live_attempt",
+                "pin_kotak_recovery_grant","check_kotak_recovery_grant","certified_kotak_recovery_context",
+                "read_kotak_recovery_terms","read_certified_kotak_recovery_exit_catalog",
+                "permit_kotak_recovery_claim","permit_kotak_recovery_cancel","finish_kotak_verified_flat",
             )))
     return False
 
@@ -440,13 +455,21 @@ def _kotak_active_adapter(auth,owner,attempt_id):
     approved_terms=getattr(auth,"read_approved_kotak_strategy_terms",None)
     exit_catalog=getattr(auth,"read_certified_kotak_exit_catalog",None)
     operator_proof=getattr(auth,"certify_kotak_live_attempt",None)
+    check_grant=getattr(auth,"check_kotak_recovery_grant",None)
+    recovery_context=getattr(auth,"certified_kotak_recovery_context",None)
+    recovery_terms=getattr(auth,"read_kotak_recovery_terms",None)
+    recovery_catalog=getattr(auth,"read_certified_kotak_recovery_exit_catalog",None)
+    recovery_claim=getattr(auth,"permit_kotak_recovery_claim",None)
+    recovery_cancel=getattr(auth,"permit_kotak_recovery_cancel",None)
+    finish_flat=getattr(auth,"finish_kotak_verified_flat",None)
     if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
-            or not all(callable(port) for port in (certified_context,approved_terms,exit_catalog,operator_proof))):
+            or not all(callable(port) for port in (certified_context,approved_terms,exit_catalog,operator_proof,
+                check_grant,recovery_context,recovery_terms,recovery_catalog,recovery_claim,recovery_cancel,finish_flat))):
         raise Denied("live_provider_not_certified")
     clock=lambda:datetime.now(timezone.utc)
 
-    def checked_context(account):
-        ctx=certified_context(owner,account)
+    def checked_context(account,run_id=None,*,recovery=False):
+        ctx=recovery_context(owner,account,run_id) if recovery else certified_context(owner,account)
         if (not isinstance(ctx,dict) or ctx.get("owner_id")!=owner or ctx.get("account_id")!=account
                 or ctx.get("broker_whitelist_verified") is not True or ctx.get("operator_approved") is not True
                 or not isinstance(ctx.get("lease"),ExecutorSession) or ctx["lease"]._session is not ctx.get("session")
@@ -465,14 +488,15 @@ def _kotak_active_adapter(auth,owner,attempt_id):
             account=saved_account(c,run_id)
         canonical=candidate.get("contract") if isinstance(candidate,dict) else None
         if not isinstance(canonical,dict):raise Denied("kotak_strategy_contract_mismatch")
-        terms=approved_terms(owner,account,run_id,candidate)
+        recovery="leg_id" in candidate
+        terms=(recovery_terms if recovery else approved_terms)(owner,account,run_id,candidate)
         if (not isinstance(terms,dict) or terms.get("side")!=candidate.get("side")
                 or type(terms.get("quantity")) is not int or terms.get("quantity")!=candidate.get("quantity")
                 or terms.get("symbol")!=canonical.get("trading_symbol")
                 or terms.get("exchange")!=canonical.get("exchange") or terms.get("product")!="MIS"):
             raise Denied("kotak_strategy_terms_invalid")
         return review_saved_kotak_strategy_candidate(auth,owner,run_id,canonical_contract=canonical,
-            terms=terms,clock=clock)
+            terms=terms,clock=clock,**({"recovery_only":True} if recovery else {}))
 
     def validate_limit(report,account,candidate,now):
         evidence=report.get("preflight") if isinstance(report,dict) else None
@@ -500,6 +524,8 @@ def _kotak_active_adapter(auth,owner,attempt_id):
         return (isinstance(report,dict) and report.get("account_id")==str(account)
             and report.get("run_id")==str(run) and report.get("execution_eligible") is False
             and isinstance(report.get("risk"),dict) and report["risk"].get("blockers")==[]
+            and ("leg_id" not in candidate or report.get("recovery_only") is True
+                and report["risk"].get("risk_reducing") is True and report["risk"].get("new_exposure_quantity")==0)
             and isinstance(report.get("account_risk_digest"),str))
 
     def lookup_attempt(c,*,entry=False):
@@ -515,23 +541,26 @@ def _kotak_active_adapter(auth,owner,attempt_id):
         _authorize_entry_stress(c,owner,row,report,now)
         if Decimal(validate_limit(report,row["account_id"],candidate,now)["limit_price"])!=Decimal(terms["limit_price"]):
             raise Denied("execution_limit_changed")
+        if row["event_index"]>0:return recovery_claim(c,owner,row["run_id"],attempt_id,report,now)
+        check_grant(c,owner,row["run_id"],entry_action=True)
 
     def submit_after_claim(u,account,terms,report,claim_id):
         if u!=owner:raise Denied("execution_account_changed")
         with auth.paper_worker_workspace(owner) as c:row=lookup_attempt(c,entry=True)
         if row["account_id"]!=account:raise Denied("execution_account_changed")
-        ctx=checked_context(account)
+        ctx=checked_context(account,row["run_id"],recovery=row["event_index"]>0)
         return submit_claimed_kotak_order(auth,owner,row["run_id"],attempt_id,account,terms,report,claim_id,
             session=ctx["session"],lease=ctx["lease"],registered_ip=ctx["registered_ip"],clock=clock)
 
     def permit_cancel(c,now):
-        lookup_attempt(c)
+        row=lookup_attempt(c)
+        recovery_cancel(c,owner,row["run_id"],attempt_id,now)
 
     def cancel_after_claim(u,account,terms,claim_id):
         if u!=owner:raise Denied("execution_account_changed")
         with auth.paper_worker_workspace(owner) as c:row=lookup_attempt(c)
         if row["account_id"]!=account:raise Denied("execution_account_changed")
-        ctx=checked_context(account)
+        ctx=checked_context(account,row["run_id"],recovery=True)
         contracts=ctx.get("contract_mappings")
         mapping=(contracts.get((terms.get("exchange"),terms.get("symbol")))
                  if isinstance(contracts,dict) and isinstance(terms,dict) else None)
@@ -548,7 +577,9 @@ def _kotak_active_adapter(auth,owner,attempt_id):
         read_preflight=read_preflight,validate_limit=validate_limit,prove_account_risk=prove_account_risk,
         permit_submit=permit_submit,permit_cancel=permit_cancel,reconcile=reconcile,
         submit_after_claim=submit_after_claim,cancel_after_claim=cancel_after_claim,
-        exit_catalog=lambda:exit_catalog(owner))
+        entry_window_open=lambda c,run_id:check_grant(c,owner,run_id)["entry_window_open"],
+        finish_verified_flat=lambda run_id:finish_flat(owner,run_id),
+        exit_catalog=lambda run_id:recovery_catalog(owner,run_id))
 
 
 def active_execution_adapter(auth,owner,provider,*,attempt_id=None):
@@ -585,7 +616,7 @@ def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,re
 
     def authorize(c,now):
         _require_same_execution_route(c,owner,attempt_id,route)
-        adapter.permit_submit(c,now,report)
+        return adapter.permit_submit(c,now,report)
 
     def submit(u,a,t):
         if u!=owner or a!=route[0]:raise Denied("execution_account_changed")

@@ -15,7 +15,7 @@ from .shared import (
 
 class KotakMixin:
     def review_bound_kotak_candidate(self,owner,account_id,*,observations,terms,policy,catalog=None,
-                                     canonical_contract=None,canonical_contracts=None,allow_position_risk=False,clock=None):
+                                     canonical_contract=None,canonical_contracts=None,allow_position_risk=False,clock=None,recovery_only=False):
         """Trusted worker only: read-only review for an exact saved Kotak account.
 
         No browser credentials, no silent login or renewal, and no order
@@ -34,7 +34,8 @@ class KotakMixin:
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         if (catalog is None)==(canonical_contract is None):
             raise ValueError("select exactly one Kotak contract evidence source")
-        if (type(allow_position_risk) is not bool
+        if (type(allow_position_risk) is not bool or type(recovery_only) is not bool
+                or recovery_only and (not allow_position_risk or canonical_contract is None)
                 or (canonical_contracts is not None and (canonical_contract is None
                     or not isinstance(canonical_contracts,list) or len(canonical_contracts)>8))):
             raise Denied("invalid_kotak_position_evidence")
@@ -101,8 +102,9 @@ class KotakMixin:
                 result=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
                     account_id=account_id,account_ucc=ucc,observations=observations,catalog=catalog,
                     terms=terms,policy=policy,verify_account=verify,clock=current,
-                    **({"select_bounded_limit":True} if canonical_contract is not None else {}),
-                    **({"allow_position_risk":True} if allow_position_risk else {}))
+                    **({"select_bounded_limit":True} if canonical_contract is not None and not recovery_only else {}),
+                    **({"allow_position_risk":True} if allow_position_risk else {}),
+                    **({"recovery_only":True} if recovery_only else {}))
                 if not verify(session,lease.base,lease.headers,ucc):raise Denied("stale_or_missing")
             return dict(result,broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
         except NeoError as exc:
@@ -323,7 +325,11 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
             if (not isinstance(claim,datetime) or claim.utcoffset() is None or not 0<=(now-claim).total_seconds()<=5):
                 raise Denied("kotak_execution_claim_not_current")
             scope=live_account_risk_scope(c,owner,account,run_id,terms["session_day"],ignore_attempt=attempt_id)
-            if scope["digest"]!=report.get("account_risk_digest") or scope["policy"].get("emergency_latched") is not False:
+            recovery=(attempt["event_index"]>0 and run["stop_requested"] and report.get("recovery_only") is True
+                and risk.get("risk_reducing") is True and risk.get("new_exposure_quantity")==0)
+            emergency=scope["policy"].get("emergency_latched")
+            if (scope["digest"]!=report.get("account_risk_digest") or
+                    emergency is not False and not (emergency is True and recovery)):
                 raise Denied("kotak_execution_risk_changed")
             ucc,envelope=_saved_execution_identity(c,owner,account)
             return ucc,envelope,deepcopy(attempt["contract"])

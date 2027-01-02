@@ -656,7 +656,7 @@ class SavedExecutionAdapterTests(unittest.TestCase):
             projected.update(acknowledgement=ack)
         provider=SimpleNamespace(clock=lambda:self.now,read_preflight=lambda *_:preflight,
             prove_account_risk=lambda *_:True,validate_limit=lambda *_:{"validated":True},
-            reconcile=Mock(),submit_after_claim=send,permit_submit=Mock())
+            reconcile=Mock(),submit_after_claim=send,permit_submit=Mock(),entry_window_open=lambda *_:True)
         with ExitStack() as stack:
             for module,name,settings in (
                 (self.dispatch,"live_runtime_available",dict(return_value=True)),
@@ -861,6 +861,10 @@ class KotakWholeRouteTests(unittest.TestCase):
             self.auth.read_approved_kotak_strategy_terms=Mock()
             self.auth.read_certified_kotak_exit_catalog=Mock()
             self.auth.certify_kotak_live_attempt=Mock()
+            for port in ("check_kotak_recovery_grant","certified_kotak_recovery_context","read_kotak_recovery_terms",
+                         "read_certified_kotak_recovery_exit_catalog","permit_kotak_recovery_claim",
+                         "permit_kotak_recovery_cancel","finish_kotak_verified_flat"):
+                setattr(self.auth,port,Mock())
             adapter=live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
             adapter.require_saved_session("db",self.account)
             # A valid aggregate clock cannot hide a stale broker source clock.
