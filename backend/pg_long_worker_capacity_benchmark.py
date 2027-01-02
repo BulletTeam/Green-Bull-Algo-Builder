@@ -1,4 +1,4 @@
-"""Standalone, local disposable-only bounded 732-day *single-leg* worker measurement.
+"""Standalone, local disposable-only exact 732/822-day *single-leg* worker measurements.
 
 Not regular CI, no production access or admission. Requires the original fresh
 loopback PG18 guard, exact local data directory/system ID, explicit fixture COPY,
@@ -8,7 +8,7 @@ independent review. No production profile is approved or installed here.
 """
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from multiprocessing.reduction import DupFd
 from pathlib import Path
@@ -25,14 +25,34 @@ import time
 
 import pg_long_backtest_benchmark as benchmark
 
-SCOPE={"instrument":"N50","first":"2024-10-01","last":"2026-10-02"}
-CLOSED=date(2026,10,2)
-ROWS=392250
-SERIES=210
-SERIES_ROWS=1875
-OPENS=523
-SPOT=196125
-SAVED_NAME="Disposable bounded 732-day single-leg worker"
+def window_fixture(mode):
+    if mode=="bounded-732d-single":
+        return dict(scope={"instrument":"N50","first":"2024-10-01","last":"2026-10-02"},
+                    length=732, closed_dates=(date(2026,10,2),), rows=392250,
+                    series=210, max_series_rows=1875, opens=523, spot=196125)
+    if mode=="bounded-822d-single":
+        # Match exact requested endpoints and observed open/closed *counts*,
+        # not actual exchange evidence. 30 deterministic synthetic weekday
+        # closures plus weekends; individually reviewed as synthetic by seed.
+        # The real special-session geometry still requires separate support.
+        start=date(2024,10,1)
+        weekdays=[start+timedelta(days=i) for i in range(822)
+                  if (start+timedelta(days=i)).weekday()<5]
+        closed=tuple(weekdays[10+19*i] for i in range(30))
+        return dict(scope={"instrument":"N50","first":"2024-10-01","last":"2026-12-31"},
+                    length=822,closed_dates=closed,rows=418500,series=236,
+                    max_series_rows=1875,opens=558,spot=209250)
+    raise ValueError("Unknown bounded measurement fixture")
+
+
+MODE=os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK","bounded-732d-single")
+# The wide fixture imports shared helpers; it retains the original constants.
+if MODE=="wide-732d-four-leg":MODE="bounded-732d-single"
+WINDOW=window_fixture(MODE)
+SCOPE, LENGTH, CLOSED_DATES = WINDOW["scope"], WINDOW["length"], WINDOW["closed_dates"]
+CLOSED=CLOSED_DATES[0]  # original 732 closed-edge compatibility
+ROWS,SERIES,SERIES_ROWS,OPENS,SPOT=(WINDOW[k] for k in ("rows","series","max_series_rows","opens","spot"))
+SAVED_NAME=f"Disposable bounded {LENGTH}-day single-leg worker"
 MB=1024*1024
 # Separate absolute test safety fences. These are NOT actual measurements.
 TEST_WALL_SECONDS=420
@@ -43,17 +63,17 @@ TEST_FREE_BYTES=2*1024*MB
 def guard():
     exact=benchmark.guard()
     if (exact is None or benchmark.seed_mode()!="fixture-copy"
-            or os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")!="bounded-732d-single"):
+            or os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")!=MODE):
         raise SystemExit("Exact fresh local disposable bounded worker measurement required")
     return exact
 
 
 def fixture_factory(compressed,length,budget):
     from test_backtest_model_archive import model_fixture
-    if (compressed,length)!=(True,732):
-        raise ValueError("bounded 732-day synthetic fixture required")
+    if (compressed,length)!=(True,LENGTH):
+        raise ValueError("exact bounded synthetic fixture required")
     return model_fixture(compressed,length,budget,expiry_offsets=(0,),
-                         strike_values=(24000,),closed_dates=(CLOSED,))
+                         strike_values=(24000,),closed_dates=CLOSED_DATES)
 
 
 def single_settings(scope):
@@ -102,7 +122,7 @@ def _readable_guard_child(bootstrap,exact,ci_local):
         raise ValueError("disposable measurement child required")
 
 
-def _measure_child(handle,parent,lease,bootstrap,exact,ci_local,out):
+def _measure_child(handle,parent,lease,bootstrap,exact,ci_local,fixture_mode,out):
     # Test-only measurement prior to resource admission. The real evaluator,
     # source, manifest and paged store are called without changing behavior.
     from gb_backend.strategy import long_backtest_worker as worker
@@ -110,6 +130,11 @@ def _measure_child(handle,parent,lease,bootstrap,exact,ci_local,out):
     from gb_backend.strategy.backtest_canonical_fragments import CanonicalOptionFragments
     from gb_backend.strategy.backtest_typed_series import TypedOptionSeriesSink
     _readable_guard_child(bootstrap,exact,ci_local)
+    spec=window_fixture(fixture_mode)
+    SCOPE,LENGTH=spec["scope"],spec["length"]
+    CLOSED=spec["closed_dates"][0]
+    ROWS,SERIES,SERIES_ROWS,OPENS,SPOT=(spec[k] for k in ("rows","series","max_series_rows","opens","spot"))
+    SAVED_NAME=f"Disposable bounded {LENGTH}-day single-leg worker"
     fd=handle.detach()
     deps=None
     evidence={}
@@ -127,7 +152,7 @@ def _measure_child(handle,parent,lease,bootstrap,exact,ci_local,out):
         job,saved=worker._saved(deps.workspace,lease)
         policy=worker._policy(job)
         assert job["scope"]==SCOPE and saved["name"]==SAVED_NAME
-        assert policy.input.calendar_days==732 and policy.input.max_raw_option_rows==ROWS
+        assert policy.input.calendar_days==LENGTH and policy.input.max_raw_option_rows==ROWS
         assert policy.input.max_series==SERIES and policy.input.max_series_rows==SERIES_ROWS
         assert policy.max_legs_per_trade==1 and job["source"] is None
         engine=deps.engine
@@ -154,7 +179,8 @@ def _measure_child(handle,parent,lease,bootstrap,exact,ci_local,out):
             data,receipt=read_source(*a,**k)
             assert "dataset_sha256" not in evidence
             assert receipt["scope"]["first"]==SCOPE["first"] and receipt["scope"]["last"]==SCOPE["last"]
-            assert len(receipt["reviewed_open_dates"])==OPENS and SCOPE["last"] not in receipt["reviewed_open_dates"]
+            assert len(receipt["reviewed_open_dates"])==OPENS and CLOSED.isoformat() not in receipt["reviewed_open_dates"]
+            assert (SCOPE["last"] in receipt["reviewed_open_dates"]) == (LENGTH==822)
             assert SCOPE["last"] in receipt["calendar_evidence"] and receipt["gaps"]==[]
             evidence.update(dataset_sha256=receipt["dataset_sha256"],spot_rows=receipt["spot_rows"])
             return data,receipt
@@ -254,7 +280,7 @@ def _measure_job(workspace,owner,run_id,bootstrap,local_dir,core_dir,admin):
     with worker.exclusive_slot(local_dir,Path(local_dir)/"long_backtest.slot") as fd:
         assert fd is not None
         receive,send=ctx.Pipe(duplex=False)
-        proc=ctx.Process(target=_measure_child,args=(DupFd(fd),os.getpid(),lease,bootstrap,exact,ci_local,send))
+        proc=ctx.Process(target=_measure_child,args=(DupFd(fd),os.getpid(),lease,bootstrap,exact,ci_local,MODE,send))
         start=time.monotonic()
         next_renew=start+60
         try:
@@ -329,7 +355,7 @@ def _actual_counts(reader):
         for seg in ("NSE_EQ","NSE_FNO"):
             statuses=dict(c.execute(text("""SELECT status,count(*) FROM gb_market.reviewed_session_days
                 WHERE segment=:s GROUP BY status"""),{"s":seg}).all())
-            assert statuses=={"open":OPENS,"closed":732-OPENS}
+            assert statuses=={"open":OPENS,"closed":LENGTH-OPENS}
             assert c.execute(text("""SELECT status FROM gb_market.reviewed_session_days
                 WHERE segment=:s AND trade_day=:d"""),{"s":seg,"d":CLOSED}).scalar_one()=="closed"
     return int(rows),int(series),int(maximum)
@@ -428,16 +454,16 @@ def _exercise(pools,market,core,cluster,pw,temp,core_dir):
     from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
     from gb_backend.strategy.backtest_long_saved_policy import LongSavedBacktestPolicy
     from test_backtest_model_archive import gb
-    sample=dict(name="bounded-732d-single",days=732,open_days=OPENS,spot_rows=SPOT,
+    sample=dict(name=MODE,days=LENGTH,open_days=OPENS,spot_rows=SPOT,
                 option_rows=ROWS,contracts=SERIES)
     D,days,scope,expected_value,rows,batches,content,_=benchmark.seed_fixture(
         pools,market,sample,"fixture-copy",cluster,fixture_factory=fixture_factory)
-    assert scope==SCOPE and len(days)==OPENS and CLOSED not in days
+    assert scope==SCOPE and len(days)==OPENS and not set(CLOSED_DATES).intersection(days)
     observed_rows,observed_series,observed_max=_actual_counts(pools["reader"])
     # Exact independently measured row/series ceilings, not the broad
     # 6-million/1600 benchmark policy. Other limits are separate bounded safety
     # ceilings; completed observed bytes and timings are recorded afterward.
-    policy=LongSavedBacktestPolicy(LongInputPolicy(732,7,observed_rows,observed_series,64*MB,32*MB,observed_max),
+    policy=LongSavedBacktestPolicy(LongInputPolicy(LENGTH,7,observed_rows,observed_series,64*MB,32*MB,observed_max),
         16*MB,4_000_000,OPENS,128*MB,OPENS,1,32*MB,2048)
     owner=uuid4()
     run=uuid4()
@@ -502,18 +528,18 @@ def _exercise(pools,market,core,cluster,pw,temp,core_dir):
         policy_sha256=sha256(cap._canonical(policy.receipt())).hexdigest(),
         profile_version=1,actual_disposable_pg=True,completed=True,
         single_engine_evaluation=evidence["single_engine_evaluation"],fixture_kind="synthetic",
-        calendar_days=732,option_rows=observed_rows,series=observed_series,max_series_rows=observed_max,
+        calendar_days=LENGTH,option_rows=observed_rows,series=observed_series,max_series_rows=observed_max,
         **{k:evidence[k] for k in ("source_payload_bytes","typed_payload_bytes","model_frames","model_payload_bytes",
           "report_archive_bytes","report_packed_bytes","peak_rss_bytes","local_disk_growth_bytes",
           "core_disk_growth_bytes","wall_millis","cpu_millis")})
-    benchmark.marker("full_732d_worker_measurement",profile=asdict(profile),profile_sha256=profile.digest(),
+    benchmark.marker(f"full_{LENGTH}d_worker_measurement",profile=asdict(profile),profile_sha256=profile.digest(),
         policy=policy.receipt(),evidence=evidence,verified=verified,
         independent_verification_seconds=time.monotonic()-verify_start,
         production_capacity_approved=False,fixture_synthetic=True)
     # Explicit dedicated standard-hosted positive fixture only. The approval
     # is this same-run, completed and independently checked synthetic digest;
     # never an installed production profile or bypassed resource guard.
-    if os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE")=="approved-bounded-732d-single":
+    if os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE")==f"approved-bounded-{LENGTH}d-single":
         if evidence.get("child_cgroup_capacity_available") is not True:
             raise ValueError("genuine measured child capacity unavailable")
         cap.probe_linux(Path(temp),Path(core_dir))

@@ -14,7 +14,8 @@ from sqlalchemy import text
 
 VERSION = "market_014"
 LOCK = 573418684
-MAX_SCOPE_DAYS = 732
+from ..strategy.backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS
+MAX_SCOPE_DAYS = MAX_LONG_BACKTEST_CALENDAR_DAYS
 INSTRUMENTS = {"N50":"NSE_EQ", "BN":"NSE_EQ", "FIN":"NSE_EQ", "SEN":"BSE_EQ"}
 DATA = ("index_minute_bars", "derivative_series", "derivative_observations",
         "reviewed_session_days", "reviewed_session_sources")

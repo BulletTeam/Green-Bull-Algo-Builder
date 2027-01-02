@@ -156,6 +156,15 @@ async function check(){
   if(user&&me.uid!==user.uid){clear();throw Error('অ্যাকাউন্ট বদলেছে। এই পেজটি আবার খোলো।');}
   return me;
 }
+function draftBacktestWindow(){
+  // An explicitly selected date range belongs to this exact saved revision.
+  // Blank boundaries remain the existing open-ended strategy setting.
+  const first=S?.general?.from??'',last=S?.general?.to??'';
+  const valid=d=>typeof d==='string'&&(d===''||/^\d{4}-\d{2}-\d{2}$/.test(d)&&
+    Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d);
+  if(!valid(first)||!valid(last)||first&&last&&first>last)return false;
+  return first&&last?Object.freeze({first,last}):null;
+}
 function builderDraftFieldsValid(){
   // A blank/invalid visible field intentionally retains its last valid S
   // value for editing. Never save or open a Backtest for that hidden value.
@@ -283,7 +292,7 @@ function markDraftChanged(){
 }
 function showSavedActions(r){
   clearSavedActions();savedRevision=r;
-  actions.append(node('p','Saved revision · '+r.name),savedBacktestPanel(r,actions));
+  actions.append(node('p','Saved revision · '+r.name),savedBacktestPanel(r,actions,null,draftBacktestWindow()||null));
 }
 function evidencePayoffChart(host, preview, scenario){
   const C=payoffCalc(preview,scenario);
@@ -818,6 +827,14 @@ async function saveDraftBacktestCopy(){
 quickBacktest.onclick=async()=>{
  if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy||!S)return;
  if(!builderDraftFieldsValid())return;
+ const requested=draftBacktestWindow();
+ if(requested===false){
+  toastMsg('Choose valid Backtest start and end dates, in chronological order.');return;
+ }
+ if(requested&&(Date.parse(requested.last)-Date.parse(requested.first))/86400000+1>31&&
+    !(typeof GB_LONG_BACKTEST_UI_ENABLED!=='undefined'&&GB_LONG_BACKTEST_UI_ENABLED===true)){
+  toastMsg('Exact date-range Backtest is unavailable until the historical worker is admitted. No shortened run was selected.');return;
+ }
  if(!savedRevision||dirty||!actions.querySelector('details')){
   if(!await saveDraftBacktestCopy())return;
  }
@@ -825,11 +842,14 @@ quickBacktest.onclick=async()=>{
  if(!builderDraftFieldsValid())return;
  const panel=actions.querySelector('details');
  if(!panel)return;
- // Use the same exact saved-revision coverage form and explicit Run.
- // No Backtest, Paper or Live request is sent by saving or opening it.
+ // The explicit Builder Backtest click can start one exact historical
+ // job after the private revision has been confirmed. Merely opening a
+ // panel, saving a revision, or warming a draft never starts that job.
  panel.open=true;
  panel.querySelector('summary')?.focus({preventScroll:true});
  panel.scrollIntoView({block:'start',behavior:'instant'});
+ if(requested&&typeof panel.gbStartExactDraftBacktest==='function')
+  await panel.gbStartExactDraftBacktest(requested);
 };
 let resultRevision=0,bootTask=null,resultRow=null;
 // Same-owner, session-local primitive evidence only. Never persist a pin or

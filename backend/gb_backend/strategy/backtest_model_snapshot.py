@@ -23,7 +23,8 @@ MAX_FRAME_ROWS = 2048
 MAX_FRAME_PACKED = MAX_FRAME_ROWS * 56 + 1024
 MAX_BINDING_BYTES = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
-MAX_WINDOW_ROWS = 732 * 375
+from .backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS, MAX_LONG_SERIES_ROWS
+MAX_WINDOW_ROWS = MAX_LONG_SERIES_ROWS
 _EPOCH = date(1970, 1, 1)
 _DTYPES = (np.dtype("int64"),) + (np.dtype("float64"),) * 6
 
@@ -82,7 +83,7 @@ def _bind(receipt, binding):
         raise ValueError("snapshot source scope differs from binding")
     first,last = _day(binding["first"]),_day(binding["last"])
     reviewed = receipt.get("reviewed_open_dates")
-    if (not 0 <= last-first < 732 or type(reviewed) is not list or not reviewed):
+    if (not 0 <= last-first < MAX_LONG_BACKTEST_CALENDAR_DAYS or type(reviewed) is not list or not reviewed):
         raise ValueError("invalid snapshot window or reviewed dates")
     days = tuple(_day(value) for value in reviewed)
     if (days != tuple(sorted(set(days))) or not first <= days[0] <= days[-1] <= last or

@@ -1,10 +1,13 @@
 """Opt-in same-run positive Saved Backtest HTTP and browser acceptance.
 
-Only the exact freshly guarded disposable bounded-732d worker benchmark may
-invoke this helper, after its real complete independent SQL/worker/chart proof.
+Only an exact freshly guarded disposable bounded 732/822-day worker benchmark
+may invoke this helper, after its real complete independent SQL/worker/chart proof.
 No default admission, synthetic readiness, production provider or Live calls.
 """
 import json
+from dataclasses import asdict
+from datetime import date,timedelta
+from hashlib import sha256
 import math
 import multiprocessing
 import os
@@ -33,12 +36,12 @@ from gb_backend.strategy.backtest_long_saved_policy import LongSavedBacktestPoli
 
 MB = 1024 * 1024
 FIXTURE_ENABLE = "GB_LONG_WORKER_POSITIVE_FIXTURE"
-FIXTURE_MODE = "approved-bounded-732d-single"
+FIXTURE_MODES = {732:"approved-bounded-732d-single",822:"approved-bounded-822d-single"}
 ALICE = "longpositivealice"
 BOB = "longpositivebob"
 FIXTURE_PASSWORD = "positive-ci-fixture-password-123"
 HTTP_LABEL = "Long Backtest positive HTTP fixture"
-BROWSER_LABEL = "Long Backtest positive 732 day browser fixture"
+BROWSER_LABEL = "Long Backtest positive full-window browser fixture"
 
 
 def _fixture_limits(profile, policy, approved_profile_sha256, local_dir, core_dir):
@@ -48,7 +51,8 @@ def _fixture_limits(profile, policy, approved_profile_sha256, local_dir, core_di
                 profile.core_disk_growth_bytes,profile.wall_millis,profile.cpu_millis))
             or type(profile.local_disk_growth_bytes) is not int or profile.local_disk_growth_bytes < 0
             or profile.digest() != approved_profile_sha256 or profile.fixture_kind != "synthetic"
-            or policy.input.calendar_days != 732 or profile.calendar_days != 732
+            or policy.input.calendar_days not in FIXTURE_MODES
+            or profile.calendar_days != policy.input.calendar_days
             or (profile.option_rows, profile.series, profile.max_series_rows) !=
                (policy.input.max_raw_option_rows, policy.input.max_series, policy.input.max_series_rows)):
         raise ValueError("exact fixture profile approval required")
@@ -69,55 +73,58 @@ def _fixture_limits(profile, policy, approved_profile_sha256, local_dir, core_di
     return limits
 
 
-def _supervisor(pipe, policy, profile, limits, local_dir, core_dir):
-    """Separate trusted fixture process; child workers inherit only reduced env."""
-    identity = workspace = None
+def _supervisor(pipe, config_path, config_sha256):
+    """Dedicated synthetic process uses the same pinned production preparation."""
+    readiness_server = readiness_thread = readiness_stop = admitted = None
     try:
         os.setsid()  # exact disposable supervisor process group for cleanup
         pipe.send(("started", os.getpid()))
-        # Credentials via anonymous local IPC, never argv/env/stdout. Only
-        # identity+workspace are needed by the supervisor; the grandchild
-        # receives the nonsecret bootstrap and opens workspace+reader vault.
-        operation, passwords = pipe.recv()
-        if operation != "init" or type(passwords) is not tuple or len(passwords) != 2:
+        operation, payload = pipe.recv()
+        if operation != "init" or payload is not None:
             raise ValueError("fixture supervisor initialization required")
-        from pg_runtime import RuntimePool
-        identity = RuntimePool("identity", passwords[0], port=5433, pool_size=1)
-        workspace = RuntimePool("workspace", passwords[1], port=5433, pool_size=1)
-        del passwords
-        if not identity.check_ready() or not workspace.check_ready():
-            raise ValueError("fixture supervisor role checkout failed")
-        service = dispatch.Dispatcher(identity, workspace, policy,
-            profile.engine_sha256, profile, limits, local_path=local_dir,
-            core_path=core_dir, slot_path=Path(local_dir) / "long_backtest.slot",
-            lease_seconds=300)
-        pipe.send(("ok", None))
-        while True:
-            op, payload = pipe.recv()
-            if op == "close":
-                pipe.send(("ok", None))
-                break
+        from gb_backend.strategy.long_backtest_supervisor_bootstrap import (
+            prepare_supervisor,_checked_config_bytes,_verify_storage,
+        )
+        with prepare_supervisor(config_path,config_sha256) as (service,config):
+            from gb_backend.strategy.long_backtest_supervisor_link import _ReadinessServer
+            admitted=threading.Event()
+            readiness_stop=threading.Event()
+            readiness_server=_ReadinessServer(service,config.socket_path,admitted)
+            readiness_thread=threading.Thread(target=readiness_server.serve,
+                                              args=(readiness_stop,),daemon=True)
+            readiness_thread.start()
             try:
-                if op == "readiness":
-                    # Strictly read-only, no tick or archive scan.
-                    result = service.readiness(*payload)
-                elif op == "tick":
-                    # Never reached from the HTTP callback.
-                    result = service.tick(payload)
-                else:
-                    raise ValueError("unknown fixture supervisor command")
-            except Exception as exc:
-                # Do not put raw exceptions, vault paths or credentials on IPC.
-                pipe.send(("error", type(exc).__name__))
-            else:
-                pipe.send(("ok", result))
+                pipe.send(("ok", None))
+                while True:
+                    op, payload = pipe.recv()
+                    if op == "close":
+                        pipe.send(("ok", None))
+                        break
+                    try:
+                        if op == "readiness":
+                            result = service.readiness(*payload)
+                        elif op == "tick":
+                            # The manual *disposable* pump uses the same
+                            # pinned config/storage checks before real dispatch.
+                            admitted.clear()
+                            _checked_config_bytes(config_path,config_sha256)
+                            _verify_storage(service.identity,config.core_data_dir,config.port)
+                            result = service.tick(payload)
+                            admitted.set()
+                        else:
+                            raise ValueError("unknown fixture supervisor command")
+                    except Exception as exc:
+                        pipe.send(("error", type(exc).__name__))
+                    else:
+                        pipe.send(("ok", result))
+            finally:
+                admitted.clear()
+                readiness_stop.set()
+                readiness_thread.join(timeout=3)
+                readiness_server.close()
     except EOFError:
         pass
     finally:
-        if workspace is not None:
-            workspace.dispose()
-        if identity is not None:
-            identity.dispose()
         pipe.close()
 
 
@@ -129,8 +136,23 @@ class _SupervisorClient:
         self._timeout = max(120, math.ceil(limits.wall_millis / 1000) + 90)
         ctx = multiprocessing.get_context("spawn")
         self._pipe, child = ctx.Pipe()
+        self.socket_path=Path(local_dir)/"long-ready.sock"
+        # Explicit disposable synthetic identity only, separate from the
+        # historical child envelope; never pass a real or all-service vault.
+        from credential_vault import create_private
+        from gb_backend.strategy.long_backtest_supervisor_bootstrap import provision_identity_envelope
+        identity_vault=Path(local_dir)/"test-supervisor-identity"
+        provision_identity_envelope(identity_vault,5433,pw["identity"])
+        config_path=Path(local_dir)/"test-historical-supervisor.json"
+        config=dict(version=1,port=5433,engine_sha256=profile.engine_sha256,
+                    policy=policy.receipt(),profile=asdict(profile),limits=asdict(limits),
+                    identity_vault=str(identity_vault),local_path=str(local_dir),
+                    core_data_dir=str(core_dir),socket_path=str(self.socket_path),lease_seconds=300)
+        raw=json.dumps(config,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        create_private(config_path,raw)
+        config_sha256=sha256(raw).hexdigest()
         self._proc = ctx.Process(target=_supervisor,
-            args=(child, policy, profile, limits, str(local_dir), str(core_dir)),
+            args=(child, str(config_path), config_sha256),
             name="gb-disposable-positive-supervisor")
         env = {runtime.ENABLED: "1", runtime.DIRECTORY: str(vault),
                runtime.PORT: "5433", "GB_PG_DISPOSABLE": os.environ["GB_PG_DISPOSABLE"],
@@ -150,7 +172,7 @@ class _SupervisorClient:
             if status != "started" or pid != self._proc.pid or os.getpgid(pid) != pid:
                 raise RuntimeError("fixture supervisor process identity invalid")
             self._group = True
-            self._call("init", (pw["identity"], pw["workspace"]), 15)
+            self._call("init", None, 15)
         except BaseException:
             child.close()
             self.close()
@@ -237,7 +259,9 @@ class _SupervisorClient:
 def _guard_and_check_measurement(market, core, pools, core_dir, policy, profile,
                                  approved_profile_sha256, scope, settings, owner, run, evidence, oracle):
     from pg_long_worker_capacity_benchmark import _verify_guarded_target, SCOPE, OPENS, ROWS, SERIES
-    if not __debug__ or os.getenv(FIXTURE_ENABLE) != FIXTURE_MODE:
+    if (not __debug__ or type(policy) is not LongSavedBacktestPolicy
+            or policy.input.calendar_days not in FIXTURE_MODES
+            or os.getenv(FIXTURE_ENABLE) != FIXTURE_MODES[policy.input.calendar_days]):
         raise ValueError("explicit same-run positive fixture opt-in required")
     expected = _verify_guarded_target(market, core_dir)
     with core.connect() as c:
@@ -246,6 +270,7 @@ def _guard_and_check_measurement(market, core, pools, core_dir, policy, profile,
             (SELECT system_identifier::text FROM pg_control_system())""")).one()
     assert tuple(identity) == ("gb_core", "gb_admin", "127.0.0.1", 5433, expected[0], expected[1])
     assert scope == SCOPE and type(owner) is UUID and type(run) is UUID
+    assert (date.fromisoformat(scope['last'])-date.fromisoformat(scope['first'])).days+1==policy.input.calendar_days
     assert type(policy) is LongSavedBacktestPolicy and type(profile) is capacity.ColdProfile
     assert profile.digest() == approved_profile_sha256
     assert profile.actual_disposable_pg is True and profile.completed is True and profile.single_engine_evaluation is True
@@ -291,12 +316,13 @@ def _expand_only_fixture_quotas(core, policy):
 
 
 @contextmanager
-def _tls_server(auth, supervisor, directory):
+def _tls_server(auth, supervisor, directory, *, browser=False):
     from gb_backend.web.desk_identity_api import create_app
-    from gb_backend.web.desk.long_backtest import LongBacktestHttp, PATHS
+    from gb_backend.web.desk.long_backtest import SupervisorLongBacktestHttp, PATHS
     import uvicorn
     path = Path(directory)
-    cert, key = path/"positive-fixture-cert.pem", path/"positive-fixture-key.pem"
+    label = "browser" if browser else "production-http"
+    cert, key = path/(label+"-fixture-cert.pem"), path/(label+"-fixture-key.pem")
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
         "-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1",
         "-keyout",str(key),"-out",str(cert)], check=True,
@@ -305,10 +331,15 @@ def _tls_server(auth, supervisor, directory):
     sock.bind(("127.0.0.1",0))
     port = sock.getsockname()[1]
     origin = "https://127.0.0.1:" + str(port)
-    # Default app must never register this test admission.
+    # Default app has no long admission. This measured, separately running
+    # dispatcher is reached by the explicit production local socket route.
     assert not PATHS.intersection(r.path for r in create_app(None,origin,auth=auth).routes)
-    app = create_app(None, origin, auth=auth, quant_test_build=True,
-                    long_backtest_test_api=LongBacktestHttp(supervisor.readiness))
+    production=SupervisorLongBacktestHttp(supervisor.socket_path,5433)
+    assert PATHS.issubset(r.path for r in create_app(None,origin,auth=auth,
+                        long_backtest_supervisor_api=production).routes)
+    app = create_app(None, origin, auth=auth, quant_test_build=browser,
+                     long_backtest_supervisor_api=production)
+    assert ("/quant-lab" in {r.path for r in app.routes}) is browser
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
         ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="error", access_log=False))
     thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
@@ -334,11 +365,17 @@ def _login(client, origin, name):
     return UUID(uid)
 
 
-def _positive_http(origin, tls, owner, other, saved, day, prepare, drive):
+def _positive_http(origin, tls, owner, other, saved, scope, policy, prepare, drive, workspace, oracle):
     import httpx
     from gb_backend.web.desk.long_backtest import PREFIX, MAX_RESPONSE
     identity = {"strategy_id": saved["strategy_id"], "snapshot_hash": saved["snapshot_hash"]}
-    body = dict(identity, first=day, last=day, run_id=str(uuid4()))
+    from gb_backend.strategy.backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS
+    days=policy.input.calendar_days
+    # 822 approval must exercise the full range through the authenticated
+    # production HTTP registration, not merely a one-day route check.
+    full=days==822
+    first,last=scope["first"],scope["last"] if full else scope["first"]
+    body = dict(identity, first=first, last=last, run_id=str(uuid4()))
     def client():
         return httpx.Client(verify=tls, trust_env=False, timeout=15, headers={"Origin":origin})
     def request(c, op, data, code):
@@ -356,13 +393,14 @@ def _positive_http(origin, tls, owner, other, saved, day, prepare, drive):
             headers={"Origin":"https://foreign.invalid"}).status_code == 403
         assert a.post(origin+PREFIX+"start",json=body,
             headers={"X-GB-Principal":str(other)}).status_code == 409
-        request(a,"start",dict(body,first="2024-09-30",last="2026-10-02"),400)
+        oversized_first=(date.fromisoformat(last)-timedelta(days=MAX_LONG_BACKTEST_CALENDAR_DAYS)).isoformat()
+        request(a,"start",dict(body,first=oversized_first),400)
         prepare()
         admitted = request(a,"capability",identity,200)
-        assert admitted["available"] is True and admitted["max_calendar_days"] == 732
+        assert admitted["available"] is True and admitted["max_calendar_days"] == days
         assert admitted["execution_eligible"] is False and admitted["live_orders_enabled"] is False
         queued = request(a,"start",body,202)
-        assert queued["state"] == "queued" and queued["first"] == queued["last"] == day
+        assert queued["state"] == "queued" and (queued["first"],queued["last"]) == (first,last)
         assert queued["run_id"] == body["run_id"] and "lease_id" not in queued and "policy" not in queued
         rid = {"run_id": body["run_id"]}
         assert request(a,"start",body,200)["run_id"] == body["run_id"]
@@ -374,13 +412,18 @@ def _positive_http(origin, tls, owner, other, saved, day, prepare, drive):
         drive(owner,UUID(body["run_id"]))
         assert request(a,"status",rid,200)["state"] == "succeeded"
         summary = request(a,"summary",rid,200)
-        assert summary["trade_count"] == summary["chart_count"] == 1
+        expected=len(oracle["trades"]) if full else 1
+        assert summary["trade_count"] == summary["chart_count"] == expected
         assert summary["paging_available"] and "trades" not in summary["summary"]["result"]
         for ordinal in range(summary["trade_page_count"]):
             page = request(a,"trade-page",dict(rid,page_ordinal=ordinal),200)
             assert page["report_sha256"] == summary["report_sha256"]
         chart = request(a,"chart",dict(rid,trade_index=0,leg_index=0),200)
         assert chart["spot"] and chart["prem"]
+        if full:
+            from pg_long_worker_capacity_benchmark import _all_stored
+            verified=_all_stored(workspace,owner,UUID(body["run_id"]),oracle,{"report_sha256":summary["report_sha256"]})
+            assert verified=={"trades_verified":expected,"charts_verified":expected}
         old = a.post(origin+"/api/workspace/backtest/report",json=rid)
         assert old.status_code == 409 and old.json()["error"] == "long_backtest_bounded_read_required"
         assert request(a,"start",body,200)["state"] == "succeeded"
@@ -390,15 +433,15 @@ def _positive_http(origin, tls, owner, other, saved, day, prepare, drive):
         cancelled = {"run_id":cancel["run_id"]}
         assert request(a,"cancel",cancelled,200)["state"] == "cancelled"
         request(a,"summary",cancelled,409)
-    print("LONG BACKTEST POSITIVE HTTP PASS: actual TLS, owner fence, queued one-day scope, dispatcher, bounded pages/chart, legacy exclusion and cancel",flush=True)
+    print(f"LONG BACKTEST POSITIVE HTTP PASS: production registration, actual TLS, owner fence, exact {days if full else 1}-day scope, dispatcher, {expected} retained trades/charts, bounded pages/chart, legacy exclusion and cancel",flush=True)
 
 
-def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
+def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle, browser_saved):
     from playwright.sync_api import sync_playwright, expect
     from pg_long_worker_capacity_benchmark import _all_stored, OPENS
     from gb_backend.web.desk.long_backtest import PREFIX, MAX_RESPONSE
 
-    def open_results(ctx):
+    def open_library(ctx, name):
         page = ctx.new_page()
         page.goto(origin+"/quant-lab")
         expect(page.locator("#login")).to_be_visible()
@@ -415,10 +458,16 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
             menu.click()
         expect(navigation).to_be_visible()
         navigation.click()
-        entry = page.locator("#libraryItems article").filter(has_text=BROWSER_LABEL)
+        entry = page.locator("#libraryItems article").filter(has_text=name)
+        expect(entry).to_have_count(1)
         expect(entry).to_be_visible()
-        # Coordinator drives actual idle preflight immediately before the
-        # capability request; no tick occurs in the auth HTTP callback.
+        return page,entry
+
+    def open_results(ctx, name):
+        page,entry=open_library(ctx,name)
+        # Fresh login and Library reopen do not submit a second job/copy.
+        requests=[]
+        page.on("request",lambda r:requests.append(r.url) if r.method=="POST" else None)
         prepare()
         entry.get_by_role("button",name="Open in Backtest Results",exact=True).click()
         panel = page.locator("#quantResultsReport")
@@ -427,7 +476,7 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
         expect(panel.get_by_role("button",name="Run historical backtest",exact=True)).not_to_be_visible()
         expect(panel.get_by_text("Compatibility · legacy short-window Backtest",exact=True)).to_be_visible()
         expect(panel).to_contain_text("Ready to queue exact archive verification")
-        return page,panel
+        return page,panel,requests
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -437,17 +486,41 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
             mobile = browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
                 is_mobile=True,has_touch=True,accept_downloads=True)
             contexts.append(mobile)
-            page,panel = open_results(mobile)
-            panel.get_by_label("Start date",exact=True).fill(scope["first"])
-            panel.get_by_label("End date",exact=True).fill(scope["last"])
-            run = panel.get_by_role("button",name="Run Backtest",exact=True)
-            expect(run).to_be_enabled()
+            with workspace.workspace(owner) as c:
+                prior_ids={r["strategy_id"] for r in library.own_items(c,owner)["items"]}
+                assert browser_saved["strategy_id"] in prior_ids
+            # Use the original visible Strategy Builder Draft entry point.
+            # Rename only, making an unsaved draft without changing engine math,
+            # and click Backtest exactly once; no follow-up Run click.
+            page,entry = open_library(mobile,BROWSER_LABEL)
+            entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
+            expect(page.locator("#builderEditor")).to_be_visible()
+            expect(page.locator("#builderName")).to_have_value(BROWSER_LABEL)
+            draft_name=BROWSER_LABEL+" Draft"
+            page.locator("#builderName").fill(draft_name)
+            copy_name=draft_name+" Copy 1"
+            draft_posts=[]
+            page.on("request",lambda r:draft_posts.append(r.url) if r.method=="POST" else None)
             prepare()
-            with page.expect_response(lambda r:r.url.endswith(PREFIX+"start")) as response:
-                run.click()
-            assert response.value.status == 202
+            with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/save")) as copied, \
+                 page.expect_response(lambda r:r.url.endswith(PREFIX+"start")) as response:
+                page.locator("#quantBuilderBacktest").click()
+            assert copied.value.status==200 and response.value.status==202
+            copy=copied.value.json()
+            settings=copied.value.request.post_data_json["settings"]
+            assert copy["name"]==copy_name and copy["is_public"] is False
+            assert copy["strategy_id"]!=browser_saved["strategy_id"]
+            assert (settings["general"]["from"],settings["general"]["to"])==(scope["first"],scope["last"])
+            from test_backtest_model_archive import gb
+            assert gb.norm_settings(settings)==gb.norm_settings(browser_saved["settings"])
             job = response.value.json()
             assert job["state"] == "queued" and (job["first"],job["last"]) == (scope["first"],scope["last"])
+            assert (job["strategy_id"],job["snapshot_hash"])==(copy["strategy_id"],copy["snapshot_hash"])
+            assert response.value.request.post_data_json==dict(strategy_id=copy["strategy_id"],
+                snapshot_hash=copy["snapshot_hash"],first=scope["first"],last=scope["last"],run_id=job["run_id"])
+            panel=page.locator("#builderSavedActions")
+            expect(panel.get_by_label("Start date",exact=True)).to_have_value(scope["first"])
+            expect(panel.get_by_label("End date",exact=True)).to_have_value(scope["last"])
             rid = UUID(job["run_id"])
             drive(owner,rid)
             expect(panel).to_contain_text("Completed historical Backtest",timeout=45000)
@@ -474,14 +547,17 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
             assert chart_dl.suggested_filename == "gb-long-chart-"+str(rid)+"-0-0.json"
             assert json.loads(chart_dl.path().read_bytes()) == chart
             # Independent same-run measured engine oracle, all trades/charts,
-            # applied to the distinct actual browser-started 732-day run.
+            # applied to the distinct actual browser-started full-window run.
             verified = _all_stored(workspace,owner,rid,oracle,{"report_sha256":summary["report_sha256"]})
             assert verified == {"trades_verified":OPENS,"charts_verified":OPENS}
-            print("LONG BACKTEST POSITIVE 390PX MOBILE PASS: exact 732-day worker, summary/chart exports, all retained trades/charts independently verified",flush=True)
+            days=(date.fromisoformat(scope["last"])-date.fromisoformat(scope["first"])).days+1
+            assert sum(url.endswith("/api/workspace/strategies/save") for url in draft_posts)==1
+            assert sum(url.endswith(PREFIX+"start") for url in draft_posts)==1
+            print(f"LONG BACKTEST POSITIVE 390PX MOBILE PASS: one Draft click, one private copy, one exact {days}-day job, summary/chart exports, all retained trades/charts independently verified",flush=True)
             desktop = browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900},
                 accept_downloads=True)
             contexts.append(desktop)
-            page,panel = open_results(desktop)
+            page,panel,reopen_posts = open_results(desktop,copy_name)
             entry = panel.get_by_role("button",name=scope["first"]+" → "+scope["last"]+" · Completed",exact=True)
             expect(entry).to_be_visible(timeout=15000)
             requests = []
@@ -490,11 +566,17 @@ def _positive_browser(origin, scope, owner, workspace, prepare, drive, oracle):
             expect(panel).to_contain_text("Completed historical Backtest",timeout=10000)
             expect(panel).to_contain_text(str(rid))
             assert not any(x.endswith("/api/workspace/backtest/report") for x in requests)
+            assert not any(x.endswith(PREFIX+"start") or x.endswith("/api/workspace/strategies/save") for x in reopen_posts)
+            with workspace.workspace(owner) as c:
+                after_ids={r["strategy_id"] for r in library.own_items(c,owner)["items"]}
+                assert after_ids-prior_ids=={copy["strategy_id"]} and not prior_ids-after_ids
+                original=library.export_owned(c,owner,browser_saved["strategy_id"])
+                assert original==browser_saved
         finally:
             for ctx in contexts:
                 ctx.close()
             browser.close()
-    print("LONG BACKTEST POSITIVE BROWSER PASS: exact synthetic 732 days, actual queue+dispatcher, 390px touch, 523 trades/charts, stored export and desktop reopen",flush=True)
+    print(f"LONG BACKTEST POSITIVE BROWSER PASS: exact synthetic {days} days, actual queue+dispatcher, 390px touch, {OPENS} trades/charts, stored export and desktop reopen",flush=True)
 
 
 def exercise_positive_long_backtest(pools, market, core, pw, temp, core_dir, *,
@@ -552,11 +634,14 @@ def exercise_positive_long_backtest(pools, market, core, pw, temp, core_dir, *,
                 assert status["state"] == "queued", status["state"]
             raise AssertionError("actual dispatcher did not finish exact fixture run")
 
-        with _tls_server(auth,supervisor,temp) as (origin,tls):
-            _positive_http(origin,tls,owner,other,http_saved,scope["first"],prepare,drive)
+        # Real production API registration (not the quant browser-test flag),
+        # over disposable loopback TLS, independently of the browser shell.
+        with _tls_server(auth,supervisor,temp,browser=False) as (origin,tls):
+            _positive_http(origin,tls,owner,other,http_saved,scope,policy,prepare,drive,workspace,oracle)
+        with _tls_server(auth,supervisor,temp,browser=True) as (origin,tls):
             # Actual login rate limits are retained; each browser is separate,
             # and concurrent sessions use the same real fixture principal.
-            _positive_browser(origin,scope,owner,workspace,prepare,drive,oracle)
+            _positive_browser(origin,scope,owner,workspace,prepare,drive,oracle,browser_saved)
         with core.connect() as c:
             assert c.execute(text("SELECT used_pending FROM gb_private.long_backtest_job_policy WHERE singleton")).scalar_one() == 0
         print("LONG BACKTEST SAME-RUN POSITIVE FIXTURE PASS: actual admitted measured synthetic profile "+approved_profile_sha256,flush=True)

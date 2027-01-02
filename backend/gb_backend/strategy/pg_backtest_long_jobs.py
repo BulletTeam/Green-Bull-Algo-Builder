@@ -15,7 +15,8 @@ from . import pg_backtest_reports as reports
 from .pg_strategy_library import lock_active_revision, revision_hash_valid
 from ..database import backtest_source_generation as generation
 
-MAX_WINDOW_DAYS=732
+from .backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS
+MAX_WINDOW_DAYS=MAX_LONG_BACKTEST_CALENDAR_DAYS
 
 
 def _q(c,sql,**kwargs):
@@ -73,7 +74,7 @@ def _scope(scope,saved):
         raise ValueError("invalid long Backtest central scope")
     first,last=generation._scope(scope["instrument"],scope["first"],scope["last"])
     if not 0<=(last-first).days<MAX_WINDOW_DAYS:
-        raise ValueError("long Backtest scope exceeds two-year bound")
+        raise ValueError("long Backtest scope exceeds structural date bound")
     return first,last
 
 

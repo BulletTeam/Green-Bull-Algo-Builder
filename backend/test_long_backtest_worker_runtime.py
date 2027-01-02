@@ -153,5 +153,27 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(d.readiness(owner,saved),(None,"worker_unavailable"))
 
 
+    def test_exact_822_readiness_requires_822_admitted_policy_window(self):
+        # Pure protocol/heartbeat checks; no synthetic test object certifies
+        # production capacity, which still requires an actual measured digest.
+        saved=dict(instrument="N50",snapshot_hash="c"*64)
+        owner=uuid4()
+        exact=dict(instrument="N50",first="2024-10-01",last="2026-12-31")
+        for days in (732,822):
+            p=_policy()
+            p=replace(p,input=replace(p.input,calendar_days=days))
+            d=dispatcher.Dispatcher(SimpleNamespace(service="identity"),
+                SimpleNamespace(service="workspace"),p,"a"*64,None,None,
+                local_path="/unused",core_path="/unused",slot_path="/unused")
+            d._heartbeat=(100,object())
+            with patch.object(runtime,"enabled",return_value=True), \
+                    patch.object(runtime,"still_enabled",return_value=True), \
+                    patch.object(dispatcher,"monotonic",return_value=110):
+                expected=(p,None) if days==822 else (None,"full_window_policy_unavailable")
+                self.assertEqual(d.readiness(owner,saved,exact),expected)
+                self.assertEqual(d.readiness(owner,saved,dict(exact,first="2024-09-30")),
+                                 (None,"full_window_policy_unavailable"))
+
+
 if __name__=="__main__":
     unittest.main()

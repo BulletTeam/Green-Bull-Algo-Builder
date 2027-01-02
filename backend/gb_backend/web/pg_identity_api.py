@@ -61,7 +61,15 @@ def app_factory():
         raise ValueError("Invalid Quant Lab mode")
     if quant_mode=="browser_test" and os.environ.get("GB_LIVE_EXECUTION")=="authorized":
         raise ValueError("The browser test cannot run with Live execution enabled")
-    auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
+    port=int(os.environ.get("GB_PG_PORT","5433"))
+    long_mode=os.environ.get("GB_LONG_BACKTEST_HTTP","off")
+    if long_mode not in ("off","supervisor"):
+        raise ValueError("Invalid long Backtest HTTP mode")
+    long_api=None
+    if long_mode=="supervisor":
+        from .desk.long_backtest import SupervisorLongBacktestHttp
+        long_api=SupervisorLongBacktestHttp(os.environ.get("GB_LONG_BACKTEST_SOCKET",""),port)
+    auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),port)
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
     if quant_mode=="browser_test" and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
         from gb_backend.brokers.upstox.hosted_oauth import HostedOAuth, OAuthDenied, load_config
@@ -176,4 +184,5 @@ def app_factory():
                         if kotak_runtime is not None:await asyncio.to_thread(kotak_runtime.close)
                 finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan,
-                      quant_test_build=quant_mode=="browser_test")
+                      quant_test_build=quant_mode=="browser_test",
+                      long_backtest_supervisor_api=long_api)

@@ -17,6 +17,7 @@ from gb_backend.database.reference_plans import canonical
 
 
 MAX_WINDOW_DAYS = history.MAX_PARTITIONED_CALENDAR_DAYS
+LEGACY_MAX_WINDOW_DAYS = 732  # No implicit wider admission for callers without a long policy.
 
 
 def plan_history_windows(body, today, *, partition_days=history.MAX_DAYS):
@@ -33,7 +34,7 @@ def plan_history_windows(body, today, *, partition_days=history.MAX_DAYS):
     if ((first.isoformat(), last.isoformat()) != (body["first"], body["last"])
             or not date(1990, 1, 1) <= first <= last < today
             or (last - first).days + 1 > MAX_WINDOW_DAYS):
-        raise ValueError("choose a completed historical window within two years")
+        raise ValueError("choose a completed historical window within the structural date bound")
     windows = []
     start = first
     while start <= last:
@@ -178,7 +179,7 @@ def read_partitioned_saved_history(pool, body, *, today=None,
     if pool is None or pool.service != "reader":
         raise ValueError("market reader required")
     first, last = windows[0][0], windows[-1][1]
-    if long_policy is not None and (last-first).days+1 > long_policy.calendar_days:
+    if (last-first).days+1 > (LEGACY_MAX_WINDOW_DAYS if long_policy is None else long_policy.calendar_days):
         raise ValueError("long source scope exceeds capacity profile")
     scope = dict(body, spot_source=None, option_archive="upstox_option")
     witness, reviewed, gaps = {}, set(), []

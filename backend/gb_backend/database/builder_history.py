@@ -18,7 +18,8 @@ from .reference_plans import digest
 from .retained_dataset_digest import streamed_dataset_digest
 
 MAX_DAYS = 31
-MAX_PARTITIONED_CALENDAR_DAYS = 732  # Input planning only; public Backtest cap remains MAX_DAYS.
+from ..strategy.backtest_long_input_policy import MAX_LONG_BACKTEST_CALENDAR_DAYS
+MAX_PARTITIONED_CALENDAR_DAYS = MAX_LONG_BACKTEST_CALENDAR_DAYS  # Planning only; public cap remains MAX_DAYS.
 MAX_OPTION_ROWS = 250000
 MAX_CONTRACTS = 1000
 MAX_EXACT_FLOAT_INT = 2**53
