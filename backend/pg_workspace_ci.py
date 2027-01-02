@@ -1706,6 +1706,8 @@ def exercise_workspace(pools,directory,quota_admin,quota_race_pool):
             assert new.get("/api/workspace/trading/runs").json()["items"]==before_invalid
             post(new,start_path,start_body,400)
             assert not new.get("/api/workspace/trading/templates").json()["warmup_configured"]
+            from test_live_http_disabled_pg import exercise_disabled_live_http
+            exercise_disabled_live_http(fresh,new,start_body,alice_id,origin)
             with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
                  patch("groww_builder_feed._fetch_verified",side_effect=candles):
                 # Use a fixture transport explicitly on the authenticated feed.
