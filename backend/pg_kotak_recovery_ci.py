@@ -277,9 +277,8 @@ def exercise_kotak_recovery(pools):
             WHERE owner_id=:u"""), dict(u=owner)).scalar_one() == 2
         assert c.execute(text("""SELECT count(*) FROM gb_private.order_execution_events
             WHERE owner_id=:u"""), dict(u=owner)).scalar_one() == 0  # Never project into Paper.
-        # Stop preserves observed exposure and cannot start a new order.
-        stopped = request_active_live_stop(c, owner, run, now)
-        assert stopped["stop_requested"] and not stopped["worker_acknowledged"]
+    from test_kotak_unsubmitted_pg import exercise_unsubmitted_retirement
+    exercise_unsubmitted_retirement(pools,owner,stranger,account,run,terms,catalog,now,run_args)
     with w.workspace(stranger) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_observations")).scalar_one() == 0
     assert not live_runtime_available(make_auth(KotakSessions()))

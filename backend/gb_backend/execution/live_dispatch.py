@@ -26,6 +26,8 @@ def claim_dispatch(c,owner,attempt_id,claim_id,now):
     attempt=read_live_attempt(c,owner,attempt_id)
     if now.astimezone(IST).date().isoformat()!=attempt["terms"]["session_day"]:
         raise Denied("dispatch_session_changed")
+    if q(c,"SELECT 1 FROM gb_private.broker_unsubmitted_attempts WHERE owner_id=:u AND attempt_id=:a",u=owner,a=attempt_id).scalar():
+        raise Denied("dispatch_locally_retired")
     if q(c,"""SELECT 1 FROM gb_private.broker_dispatch_claims
          WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt_id).scalar():
         raise Denied("dispatch_already_claimed")
@@ -116,6 +118,11 @@ def record_dispatch_outcome(c,owner,attempt_id,claim_id,ack=None,*,transport=Non
 def dispatch_state(c,owner,attempt_id):
     """Claim without a recorded outcome is ambiguous, never safe to resend."""
     read_live_attempt(c,owner,attempt_id)
+    if q(c,"SELECT 1 FROM gb_private.broker_unsubmitted_attempts WHERE owner_id=:u AND attempt_id=:a",u=owner,a=attempt_id).scalar():
+        if q(c,"""SELECT 1 FROM gb_private.broker_dispatch_claims WHERE owner_id=:u AND attempt_id=:a
+            UNION ALL SELECT 1 FROM gb_private.broker_order_bindings WHERE owner_id=:u AND binding_id=:a LIMIT 1""",u=owner,a=attempt_id).scalar():
+            raise Denied("retired_entry_evidence_conflict")
+        return dict(state="local_never_dispatched",acknowledgement=None,execution_eligible=False,live_orders_enabled=False)
     row=q(c,"""SELECT d.claim_id,o.outcome,o.acknowledgement
         FROM gb_private.broker_dispatch_claims d LEFT JOIN gb_private.broker_dispatch_outcomes o
           ON o.owner_id=d.owner_id AND o.attempt_id=d.attempt_id
