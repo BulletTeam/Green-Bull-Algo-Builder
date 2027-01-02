@@ -14,6 +14,9 @@ GB_PG_LOCAL_SYSTEM_ID=<fresh pg_control system identifier>. No other databases,
 non-built-in roles or client sessions may exist. The connected server must
 match the local directory, PG18 and exact system identifier before any write.
 No production host/profile, no broker or provider calls, no automatic trigger.
+The dedicated public-repository standard GitHub-hosted review workflow uses
+ci-local-disposable with actual GitHub runner/event/head markers, preserving
+the same exact local cluster and COPY guard. No general CI mode bypass.
 Optional GB_LONG_BACKTEST_BENCHMARK_PROFILE=bounded-35d exercises the same
 actual source/receipt/model path across >31 days and >250,000 rows with a
 smaller fixed synthetic archive. Default wide-731d is unchanged.
@@ -35,8 +38,19 @@ import hashlib
 
 def guard():
     """Explicit mode selection, before importing or connecting to PostgreSQL."""
-    if os.getenv("GB_LONG_BACKTEST_BENCHMARK")=="local-disposable":
-        if (os.getenv("GITHUB_ACTIONS")=="true" or os.getenv("GB_PG_DISPOSABLE")!="yes"
+    mode=os.getenv("GB_LONG_BACKTEST_BENCHMARK")
+    if mode in ("local-disposable","ci-local-disposable"):
+        ci_local=mode=="ci-local-disposable"
+        if ci_local and (os.getenv("GITHUB_ACTIONS")!="true"
+                or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted"
+                or os.getenv("RUNNER_OS")!="Linux"
+                or os.getenv("GITHUB_REPOSITORY")!="BulletTeam/Green-Bull-Algo-Builder"
+                or os.getenv("GITHUB_EVENT_NAME")!="pull_request"
+                or os.getenv("GITHUB_HEAD_REF")!="review/bounded-732-worker-capacity-20270102"
+                or os.getenv("GITHUB_WORKFLOW")!="Disposable bounded 732 worker measurement"
+                or os.getenv("GITHUB_JOB")!="bounded-732-worker"):
+            raise SystemExit("Exact dedicated GitHub-hosted review measurement required")
+        if ((not ci_local and os.getenv("GITHUB_ACTIONS")=="true") or os.getenv("GB_PG_DISPOSABLE")!="yes"
                 or os.getenv("GB_PG_FIXTURE_PASSWORD")!="disposable-ci-fixture"
                 or os.getenv("GB_PG_PORT","5433")!="5433"
                 or any(os.getenv(key) for key in ("PGHOSTADDR","PGSERVICE","PGSERVICEFILE","PGOPTIONS"))):
@@ -116,7 +130,8 @@ def seed_mode(name=None):
 def marker(stage,**kw):
     print(json.dumps(dict(stage=stage,maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**kw)),flush=True)
 
-def exercise(pools,admin,sample,mode="normal",cluster=None):
+def seed_fixture(pools,admin,sample,mode="normal",cluster=None,*,fixture_factory=None):
+    """Shared synthetic-only seeding, no worker admission; caller must guard cluster."""
     import numpy as np
     from test_backtest_model_archive import model_fixture,fixture_settings,gb
     from test_derivative_archive import URL
@@ -130,7 +145,8 @@ def exercise(pools,admin,sample,mode="normal",cluster=None):
     from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
     from gb_backend.database.reference_plans import canonical
     gb.BASE_TF=1
-    D,days,scope=model_fixture(True,sample['days'],8*1024*1024)
+    factory=model_fixture if fixture_factory is None else fixture_factory
+    D,days,scope=factory(True,sample['days'],8*1024*1024)
     scope=dict(scope,instrument="N50")
     opens=set(days);first,last=map(date.fromisoformat,(scope["first"],scope["last"]))
     assert len(days)==sample['open_days'] and len(D.t)==sample['spot_rows'] and len(D.opt)==sample['contracts']
@@ -238,6 +254,17 @@ def exercise(pools,admin,sample,mode="normal",cluster=None):
         marker("fixture_copy_receipts_verified",batches=batches,rows=rows,series=series_count,
                generation_keys=len(generation_rows))
     assert rows==sample['option_rows'] and len(identities)==sample['contracts'] and len(D.t)==sample['spot_rows']
+    return D,days,scope,expected.hexdigest(),rows,batches,content,start
+
+
+def exercise(pools,admin,sample,mode="normal",cluster=None):
+    from test_backtest_model_archive import fixture_settings,gb
+    from gb_backend.database import builder_history as history
+    from gb_backend.strategy.backtest_source_snapshot import read_central_source
+    from gb_backend.strategy.backtest_long_input_policy import LongInputPolicy
+    from gb_backend.database.reference_plans import canonical
+    D,days,scope,expected_sha,rows,batches,content,start=seed_fixture(pools,admin,sample,mode,cluster)
+    reader=pools["reader"]
     expected_model=gb.replay_dataset_digest(D)
     expected_report=gb.backtest(D,fixture_settings(scope))
     expected_report_sha=hashlib.sha256(canonical(gb.clean(expected_report)).encode()).hexdigest()
@@ -245,8 +272,8 @@ def exercise(pools,admin,sample,mode="normal",cluster=None):
     assert expected_report["stats"]["all"]["net"]!=0 and not any(expected_report["meta"]["skipped"].values())
     expected_chart_sha=[hashlib.sha256(canonical(gb.completed_backtest_charts(D,fixture_settings(scope),dict(trades=[expected_report["trades"][i]]))).encode()).hexdigest() for i in (0,-1)]
     del expected_report
-    marker("option_seed",seconds=time.perf_counter()-start,rows=rows,batches=batches,source_value_sha=expected.hexdigest(),expected_model_sha=expected_model)
-    del D, identities
+    marker("option_seed",seconds=time.perf_counter()-start,rows=rows,batches=batches,source_value_sha=expected_sha,expected_model_sha=expected_model)
+    del D
     # Actual SQL reader with full exact chronology, no provider/broker.
     profile=LongInputPolicy(*sample['capacity'])
     t=time.perf_counter()
@@ -283,7 +310,7 @@ def exercise(pools,admin,sample,mode="normal",cluster=None):
             finally:result.close()
             raw_hash.update(b"]")
     raw_hash.update(b"}")
-    assert n==rows and observed.hexdigest()==expected.hexdigest() and raw_hash.hexdigest()==receipt["dataset_sha256"]
+    assert n==rows and observed.hexdigest()==expected_sha and raw_hash.hexdigest()==receipt["dataset_sha256"]
     marker("independent_sql_witness",rows=n,source_value_sha=observed.hexdigest(),dataset_sha=raw_hash.hexdigest())
     t=time.perf_counter(); model=history.builder_input(data,gb,compressed_prices=True,typed_series=data["_typed_series"])
     assert gb.replay_dataset_digest(model)==expected_model

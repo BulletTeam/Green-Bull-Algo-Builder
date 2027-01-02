@@ -104,13 +104,16 @@ class CompressedOptionPricesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _unpack(len(arrays[0]),packed)
 
-def model_fixture(compressed, length=14, budget=192*1024):
+def model_fixture(compressed, length=14, budget=192*1024, *,
+                  expiry_offsets=(0,7), strike_values=None, closed_dates=()):
     # Model-only synthetic weekdays and varied OHLC, never exchange evidence.
     FIRST=date(2024,10,1)
     LAST=FIRST+timedelta(days=length-1)
-    days=[FIRST+timedelta(days=i) for i in range(length) if (FIRST+timedelta(days=i)).weekday()<5]
+    days=[FIRST+timedelta(days=i) for i in range(length)
+          if (FIRST+timedelta(days=i)).weekday()<5 and FIRST+timedelta(days=i) not in closed_dates]
     def expiry(d):return d+timedelta(days=(3-d.weekday())%7)
-    strikes=range(23850,24151,50)
+    def expiries(d):return tuple(expiry(d)+timedelta(days=n) for n in expiry_offsets)
+    strikes=range(23850,24151,50) if strike_values is None else tuple(strike_values)
     rng=np.random.default_rng(114007)
     D=gb.Data();D._bars={};D._cache={};D.opt_liq={};D.opt_contract_lot={};D.strikes={};D.exp_range={};D.exp_lot={};D.expiries=[]
     i=np.arange(375); spot={}
@@ -122,8 +125,8 @@ def model_fixture(compressed, length=14, budget=192*1024):
         spot[d]=(i+gb.day_int(d.isoformat())*1440+555,o/100.,hi/100.,lo/100.,c/100.,rng.integers(1000,8500,size=375).astype("float64"))
     D.t,D.o,D.h,D.l,D.c,D.v=(np.concatenate([x[k] for x in spot.values()]) for k in range(6));gb._spot_finish(D,lambda *a:None,view=True);D.base=1
     def series():
-        for exp in sorted({x for d in days for x in (expiry(d),expiry(d)+timedelta(days=7))}):
-            ex=gb.day_int(exp.isoformat()); act=[d for d in days if exp in (expiry(d),expiry(d)+timedelta(days=7))]
+        for exp in sorted({x for d in days for x in expiries(d)}):
+            ex=gb.day_int(exp.isoformat()); act=[d for d in days if exp in expiries(d)]
             for side in ("CE","PE"):
                 for strike in strikes:
                     chunks=[]
