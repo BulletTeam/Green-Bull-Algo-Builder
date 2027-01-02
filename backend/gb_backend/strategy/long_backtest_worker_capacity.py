@@ -150,6 +150,156 @@ def check_headroom(sample,limits):
         raise ValueError("local cold Backtest capacity unavailable")
 
 
+def _unified_group(cgroup_text):
+    """Only a complete unified hierarchy, not a hybrid or truncated group."""
+    entries=[line.split(":",2) for line in cgroup_text.splitlines()]
+    if len(entries)!=1 or len(entries[0])!=3 or entries[0][:2]!=["0",""]:
+        raise ValueError("unverified unified cgroup")
+    group=entries[0][2]
+    path=Path(group)
+    if not path.is_absolute() or group.startswith("//") or str(path)!=group or ".." in path.parts:
+        raise ValueError("unverified cgroup path")
+    return group
+
+
+def _full_cgroup2_mount(base,mountinfo):
+    """Require the kernel's full cgroup2 mount, never a shadowed subtree."""
+    exact=[]
+    cgroup2_count=0
+    for row in mountinfo.splitlines():
+        left,sep,right=row.partition(" - ")
+        parts,fs=left.split(),right.split()
+        if not sep or len(parts)<6 or len(fs)<3:
+            raise ValueError("unverified mount topology")
+        mountpoint=parts[4]
+        if fs[0]=="cgroup2":
+            cgroup2_count+=1
+        if mountpoint==str(base):
+            exact.append((parts[3],fs[0]))
+        elif mountpoint.startswith(str(base)+"/"):
+            raise ValueError("hidden cgroup ancestor controls")
+    if exact!=[("/","cgroup2")] or cgroup2_count!=1:
+        raise ValueError("full cgroup2 hierarchy unavailable")
+
+
+def _group_path(base,group):
+    path=base/group.lstrip("/")
+    resolved=path.resolve(strict=True)
+    if resolved!=path or not resolved.is_dir() or (resolved!=base and base not in resolved.parents):
+        raise ValueError("unverified cgroup path")
+    return resolved
+
+
+def _optional_control(path):
+    # Only actual ENOENT can identify a kernel-root exception. An unreadable
+    # file, invalid value, symlink or any partial control set still refuses.
+    try:
+        if path.is_symlink():
+            raise ValueError("unverified cgroup control file")
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return None
+
+
+def _control(path):
+    value=_optional_control(path)
+    if value is None:
+        raise FileNotFoundError(2,"missing cgroup control",str(path))
+    return value
+
+
+def _uint(value):
+    if not value or not value.isascii() or not value.isdecimal():
+        raise ValueError("invalid cgroup resource value")
+    return int(value)
+
+
+def _apply_controls(values,available,cpu):
+    mem,used,quota_text=values
+    used=_uint(used)
+    if mem!="max":
+        available=min(available,max(0,_uint(mem)-used))
+    quota,period=quota_text.split()
+    period=_uint(period)
+    if period==0:
+        raise ValueError("invalid cgroup CPU period")
+    if quota!="max":
+        quota=_uint(quota)
+        if quota==0:
+            raise ValueError("invalid cgroup CPU quota")
+        cpu=min(cpu,quota*1000//period)
+    return available,cpu
+
+
+def _root_cpuset_contains(value,affinity):
+    ranges=[]
+    for chunk in value.split(","):
+        fields=chunk.split("-")
+        if len(fields) not in (1,2):
+            raise ValueError("invalid root effective cpuset")
+        start=_uint(fields[0])
+        end=_uint(fields[-1])
+        if start>end:
+            raise ValueError("invalid root effective cpuset")
+        ranges.append((start,end))
+    if not affinity or not all(any(lo<=v<=hi for lo,hi in ranges) for v in affinity):
+        raise ValueError("kernel affinity disagrees with root effective cpuset")
+
+
+def _cgroup_headroom(base,mountinfo,self_cgroup,pid1_cgroup,*,pid,available,affinity):
+    """Read verified actual hierarchy; private injectable inputs for unit tests.
+
+    Kernel cgroup-v2 documentation: cgroup.type, memory.max/current and
+    cpu.max are non-root interface files. The full kernel root (not a
+    namespace/delegation root) normally has none. Honor a complete published
+    root limit set if a kernel supplies one; never infer limits from a
+    partially missing or inaccessible controller.
+    https://docs.kernel.org/admin-guide/cgroup-v2.html
+    """
+    base=Path(base)
+    if not base.is_absolute() or base.resolve(strict=True)!=base or not base.is_dir():
+        raise ValueError("unverified cgroup mountpoint")
+    _full_cgroup2_mount(base,mountinfo)
+    group=_unified_group(self_cgroup)
+    init_group=_unified_group(pid1_cgroup)
+    current=_group_path(base,group)
+    init=_group_path(base,init_group)
+    # Corroborate that both this process and visible PID 1 are actually
+    # members in the resolved hierarchy rather than a fabricated path.
+    if str(pid) not in _control(current/"cgroup.procs").split() or "1" not in _control(init/"cgroup.procs").split():
+        raise ValueError("unverified cgroup process membership")
+    # A namespace-mounted non-root cgroup can also appear as '/'. Its type
+    # file or a subtree mount identifies it; hidden ancestors are not safe
+    # capacity evidence, even when its local limits are readable.
+    if _optional_control(base/"cgroup.type") is not None:
+        raise ValueError("hidden non-root cgroup hierarchy")
+    required={"cpu","memory"}
+    if (not required.issubset(set(_control(base/"cgroup.controllers").split()))
+            or not required.issubset(set(_control(base/"cgroup.subtree_control").split()))):
+        raise ValueError("unverified root resource controllers")
+    stats=dict(line.split(maxsplit=1) for line in _control(base/"cpu.stat").splitlines())
+    _uint(stats["usage_usec"])
+    _root_cpuset_contains(_control(base/"cpuset.cpus.effective"),affinity)
+
+    cpu=len(affinity)*1000
+    # Every finite ancestor limit binds this process. The genuine hierarchy
+    # root is the only location where these controls may all be absent.
+    for leaf in (current,*current.parents):
+        if leaf==base:
+            root_values=tuple(_optional_control(leaf/name) for name in ("memory.max","memory.current","cpu.max"))
+            if all(v is None for v in root_values):
+                break
+            if any(v is None for v in root_values):
+                raise ValueError("partial root resource limits")
+            available,cpu=_apply_controls(root_values,available,cpu)
+            break
+        if base not in leaf.parents or _control(leaf/"cgroup.type")!="domain":
+            raise ValueError("unverified non-root cgroup topology")
+        values=tuple(_control(leaf/name) for name in ("memory.max","memory.current","cpu.max"))
+        available,cpu=_apply_controls(values,available,cpu)
+    return available,cpu
+
+
 def probe_linux(local_path,core_path):
     """Read-only Linux/cgroup-v2 headroom probe for explicitly local storage.
 
@@ -167,23 +317,11 @@ def probe_linux(local_path,core_path):
             key,value=line.split(":",1)
             parts=value.split()
             if len(parts)==2 and parts[1]=="kB":
-                mem[key]=int(parts[0])*1024
-        available=mem["MemAvailable"]
-        entries=[line.split(":",2) for line in Path("/proc/self/cgroup").read_text().splitlines()]
-        group=next(v[2] for v in entries if v[:2]==["0",""])
-        base=Path("/sys/fs/cgroup").resolve(strict=True)
-        current=(base/group.lstrip("/")).resolve(strict=True)
-        if current!=base and base not in current.parents:raise ValueError()
-        # Every finite ancestor limit also binds this process.
-        cpu=len(os.sched_getaffinity(0))*1000
-        for leaf in (current,*current.parents):
-            if leaf!=base and base not in leaf.parents:break
-            lim=(leaf/"memory.max").read_text().strip()
-            used=int((leaf/"memory.current").read_text().strip())
-            if lim!="max":available=min(available,max(0,int(lim)-used))
-            quota,period=(leaf/"cpu.max").read_text().split()
-            if quota!="max":cpu=min(cpu,int(quota)*1000//int(period))
-            if leaf==base:break
+                mem[key]=_uint(parts[0])*1024
+        affinity=os.sched_getaffinity(0)
+        available,cpu=_cgroup_headroom(Path("/sys/fs/cgroup"),Path("/proc/self/mountinfo").read_text(),
+            Path("/proc/self/cgroup").read_text(),Path("/proc/1/cgroup").read_text(),
+            pid=os.getpid(),available=mem["MemAvailable"],affinity=affinity)
         return CapacitySample(available,shutil.disk_usage(local).free,shutil.disk_usage(core).free,
             local.stat().st_dev==core.stat().st_dev,cpu,int(os.getloadavg()[0]*1000))
     except (OSError,ValueError,KeyError,StopIteration,AttributeError,ZeroDivisionError) as exc:
