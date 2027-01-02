@@ -30,6 +30,7 @@ REASONS = frozenset(("worker_unavailable", "capacity_unavailable",
 _BUILD_FILES = (
     "builder/algo_builder.py",
     "backend/gb_backend/strategy/long_backtest_supervisor_link.py",
+    "backend/gb_backend/strategy/long_backtest_supervisor_bootstrap.py",
     "backend/gb_backend/strategy/long_backtest_dispatcher.py",
     "backend/gb_backend/strategy/long_backtest_worker.py",
     "backend/gb_backend/strategy/long_backtest_worker_runtime.py",
@@ -347,7 +348,7 @@ class _ReadinessServer:
             pass
 
 
-def run_supervisor(dispatcher, socket_path, stop, *, interval=2.0):
+def run_supervisor(dispatcher, socket_path, stop, *, interval=2.0, before_tick=None):
     """Explicit entry point for an already provisioned dedicated worker process.
 
     A successful bounded dispatcher tick publishes its genuine short-lived
@@ -356,7 +357,8 @@ def run_supervisor(dispatcher, socket_path, stop, *, interval=2.0):
     web requests nor this link supply the profile, credentials, or policy.
     """
     from .long_backtest_dispatcher import DispatchCursor
-    if type(stop) is not Event or type(interval) not in (int, float) or not 0.25 <= interval <= 5.0:
+    if (type(stop) is not Event or type(interval) not in (int, float) or not 0.25 <= interval <= 5.0
+            or (before_tick is not None and not callable(before_tick))):
         raise ValueError("bounded dedicated supervisor interval required")
     admitted = Event()
     server = _ReadinessServer(dispatcher, socket_path, admitted)
@@ -368,6 +370,7 @@ def run_supervisor(dispatcher, socket_path, stop, *, interval=2.0):
             if not thread.is_alive():
                 raise RuntimeError("historical readiness listener unavailable")
             admitted.clear()
+            if before_tick is not None:before_tick()
             cursor, _ = dispatcher.tick(cursor)
             if not stop.is_set() and thread.is_alive():
                 admitted.set()
