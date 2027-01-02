@@ -1,0 +1,97 @@
+name: Historical capacity probe diagnostic
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/historical-cgroup-diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  cgroup-diagnostic:
+    if: github.repository == 'BulletTeam/Green-Bull-Algo-Builder' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/historical-cgroup-diagnostic-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Read actual standard-runner hierarchy and exact existing failure
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          
+          def record(stage, **data):
+              print(json.dumps({"stage": stage, **data}, sort_keys=True), flush=True)
+          
+          def field(path):
+              try:
+                  return {"state": "present", "value": path.read_text().strip()[:512]}
+              except FileNotFoundError:
+                  return {"state": "absent"}
+              except OSError as exc:
+                  return {"state": "unreadable", "error_type": type(exc).__name__, "errno": exc.errno}
+          
+          self_cgroup = field(Path("/proc/self/cgroup"))
+          pid1_cgroup = field(Path("/proc/1/cgroup"))
+          try:
+              same_namespace = os.readlink("/proc/self/ns/cgroup") == os.readlink("/proc/1/ns/cgroup")
+          except OSError:
+              same_namespace = None
+          mounts = []
+          for line in Path("/proc/self/mountinfo").read_text().splitlines():
+              left, sep, right = line.partition(" - ")
+              if not sep or not right.split() or right.split()[0] != "cgroup2":
+                  continue
+              bits = left.split()
+              if len(bits) >= 6:
+                  mounts.append({"root": bits[3], "mountpoint": bits[4], "mount_options": bits[5]})
+          record("genuine_hierarchy",self_cgroup=self_cgroup,pid1_cgroup=pid1_cgroup,
+                 same_cgroup_namespace_as_pid1=same_namespace,cgroup2_mounts=mounts)
+          base = Path("/sys/fs/cgroup")
+          groups = [line.split(":",2)[2] for line in self_cgroup.get("value","").splitlines()
+                    if line.startswith("0::")]
+          if (len(groups) == 1 and groups[0].startswith("/") and ".." not in Path(groups[0]).parts
+                  and any(m["mountpoint"] == str(base) for m in mounts)):
+              try:
+                  base = base.resolve(strict=True)
+                  current = (base / groups[0].lstrip("/")).resolve(strict=True)
+                  if current != base and base not in current.parents:
+                      raise ValueError("unverified cgroup path")
+                  for leaf in (current,*current.parents):
+                      if leaf != base and base not in leaf.parents:
+                          break
+                      record("actual_ancestor",group=str(leaf.relative_to(base)),
+                          fields={name:field(leaf/name) for name in ("cgroup.type","cgroup.controllers",
+                              "cgroup.subtree_control","memory.max","memory.current","cpu.max",
+                              "cpu.stat","cpuset.cpus.effective")})
+                      if leaf == base:
+                          break
+              except (OSError,ValueError) as exc:
+                  record("unverified_ancestor",error_type=type(exc).__name__)
+          else:
+              record("unverified_ancestor",reason="no exact unified hierarchy mount/group")
+          available = next((line.partition(":")[2].strip() for line in Path("/proc/meminfo").read_text().splitlines()
+                            if line.startswith("MemAvailable:")), None)
+          record("host_kernel_resource_observation",mem_available=available,
+                 affinity_cpus=len(os.sched_getaffinity(0)),load_1m=os.getloadavg()[0])
+          from dataclasses import asdict
+          from gb_backend.strategy.long_backtest_worker_capacity import probe_linux
+          try:
+              sample = probe_linux(Path.cwd(),Path.cwd())
+          except (ValueError,OSError) as exc:
+              cause = exc.__cause__ or exc
+              filename = getattr(cause,"filename",None)
+              if not isinstance(filename,str) or not filename.startswith(("/sys/fs/cgroup/","/proc/")):
+                  filename = None
+              record("existing_capacity_probe",available=False,error_type=type(exc).__name__,
+                     cause_type=type(cause).__name__,filename=filename,errno=getattr(cause,"errno",None))
+          else:
+              record("existing_capacity_probe",available=True,sample=asdict(sample))
+          PY
