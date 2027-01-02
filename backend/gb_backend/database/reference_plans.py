@@ -13,7 +13,7 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from reference_ingest import source_url, categories, date_value
+from reference_ingest import source_url, calendar_source_url, categories, date_value
 from .pg_market import instrument,isin_valid,iso_day
 
 IST=ZoneInfo("Asia/Kolkata")
@@ -94,7 +94,7 @@ def source(path):
 def session_row(segment,day,status,url,spans):
     if segment not in SEGMENTS or status not in ("open","closed"):raise ValueError("invalid calendar identity")
     day=checked_day(day)
-    url=checked_url(url,segment.split("_")[0])
+    url=calendar_source_url(url,segment.split("_")[0])
     out=[]
     for start,end,span_url in spans:
         a,b=minute_of_day(start),minute_of_day(end)
