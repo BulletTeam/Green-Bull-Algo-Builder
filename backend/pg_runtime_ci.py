@@ -2047,6 +2047,10 @@ def main():
         # run after fixtures with whole-table assertions, before backup.
         from pg_index_minutes_ci import exercise_exact_spot_repair
         exercise_exact_spot_repair(pools)
+        # Active archive witness uses its own disposable account route and
+        # reviewed synthetic session, after all exact earlier count assertions.
+        from test_private_upstox_active import exercise_active_archive
+        exercise_active_archive(pools,archive_owner,archive_stranger)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
