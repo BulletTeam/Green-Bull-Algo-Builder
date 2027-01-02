@@ -139,8 +139,8 @@ async function identity(){
 function instrumentState(){
   META.info={inst:instrument.value,name:INAME()};
 }
-async function refreshLibrary(gen){
-  const reply=(managedBuilder?await quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
+async function refreshLibrary(gen,{fresh=false}={}){
+  const reply=(managedBuilder&&!fresh?await quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
   if(gen!==epoch)return;
   if(!Array.isArray(reply.items))throw Error('Strategy Library পড়া যায়নি।');
   items=new Map(reply.items.filter(x=>Object.hasOwn(names,x.instrument)).map(x=>[x.strategy_id,x]));
@@ -149,20 +149,29 @@ async function refreshLibrary(gen){
       row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
   if(items.has(previous))library.value=previous;
   load.disabled=!items.size;copyLegs.disabled=!library.value||busy;
+  return reply;
 }
 async function check(){
   const me=await identity();
   if(user&&me.uid!==user.uid){clear();throw Error('অ্যাকাউন্ট বদলেছে। এই পেজটি আবার খোলো।');}
   return me;
 }
+function builderDraftFieldsValid(){
+  // A blank/invalid visible field intentionally retains its last valid S
+  // value for editing. Never save or open a Backtest for that hidden value.
+  const invalid=document.querySelector('#t-build input[data-gb-draft-number][aria-invalid="true"]');
+  if(invalid){toastMsg(GB_DRAFT_RUN_INVALID);invalid.focus();return false;}
+  if(!S.cases.length||S.cases.length>32){toastMsg('১ থেকে ৩২টি Case রাখো।');return false;}
+  if(S.cases.some(c=>conditionGroupSummary(c.entry).error||conditionGroupSummary(c.exit).error)){
+    toastMsg('এন্ট্রি বা এক্সিট শর্তে বন্ধনী মিলছে না।');return false;
+  }
+  return true;
+}
 async function sendToSecureLibrary(){
   if(!S||!user||busy)return;
   const name=label.value.trim();
   if(!name||name.length>100){label.focus();toastMsg('স্ট্র্যাটেজির নাম লিখো।');return;}
-  if(!S.cases.length||S.cases.length>32){toastMsg('১ থেকে ৩২টি Case রাখো।');return;}
-  if(S.cases.some(c=>conditionGroupSummary(c.entry).error||conditionGroupSummary(c.exit).error)){
-    toastMsg('এন্ট্রি বা এক্সিট শর্তে বন্ধনী মিলছে না।');return;
-  }
+  if(!builderDraftFieldsValid())return;
   const gen=epoch,owner=user.uid,inst=instrument.value,settings=JSON.parse(JSON.stringify(S));
   if(!confirm('এই ড্রাফটটি '+user.username+'-এর Strategy Library-তে নতুন private revision হিসেবে সেভ হবে।'))return;
   setBuilderBusy(true);toastMsg('সেভ হচ্ছে…');
@@ -748,17 +757,76 @@ _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
 const quickBacktest=document.getElementById('quantBuilderBacktest');
-quickBacktest.onclick=()=>{
- if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
- const panel=actions.querySelector('details');
- if(!savedRevision||dirty||!panel){
-  toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
-  const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
-  (save||label).focus();
-  return;
+function nextBacktestCopyName(name,rows){
+ // The current complete Library drives its human-readable Copy N label.
+ // The server still assigns the unique immutable strategy ID.
+ const base=Array.from(name.replace(/ Copy [1-9]\d*$/,'').trim()||name);
+ const used=new Set(rows.map(r=>r.name));
+ for(let n=1;n<=rows.length+1;n++){
+  const suffix=' Copy '+n;
+  const candidate=base.slice(0,100-suffix.length).join('')+suffix;
+  if(!used.has(candidate))return candidate;
  }
- // Reopen the existing saved revision form. It checks coverage, but does
- // not submit a Backtest, place an order or make any settings change.
+ throw Error('Backtest copy name unavailable.');
+}
+let unconfirmedBacktestCopy=null;
+async function saveDraftBacktestCopy(){
+ // Backtest click expressly creates a NEW private revision. No mutation
+ // of the loaded original, no run or trading request from the draft.
+ if(!builderDraftFieldsValid())return false;
+ const gen=epoch,scope=scopeRevision,owner=user.uid,inst=instrument.value,labelAtStart=label.value.trim();
+ const settings=JSON.parse(JSON.stringify(S)),draft=JSON.stringify(settings);
+ if(new TextEncoder().encode(draft).length>131072){toastMsg('স্ট্র্যাটেজি সর্বোচ্চ 128 KiB হতে পারে।');return false;}
+ const stamp=JSON.stringify([owner,scope,inst,labelAtStart,draft]);
+ const sameScope=()=>gen===epoch&&scope===scopeRevision&&owner===builderScope&&user?.uid===owner;
+ const sameDraft=()=>sameScope()&&!!S&&label.value.trim()===labelAtStart&&instrument.value===inst&&JSON.stringify(S)===draft&&
+  !document.querySelector('#t-build input[data-gb-draft-number][aria-invalid="true"]');
+ if(unconfirmedBacktestCopy===stamp){toastMsg('Backtest copy save not confirmed. Check Strategy Library before trying another copy.');return false;}
+ let submitted=false,confirmed=false;
+ setBuilderBusy(true);toastMsg('Saving a new private Backtest copy…');
+ try{
+  await check();if(!sameDraft())return false;
+  const reply=await refreshLibrary(gen,{fresh:true});
+  if(!sameDraft())return false;
+  if(!reply||reply.truncated!==false)throw Error('Strategy Library list incomplete. Cannot choose a unique Backtest copy name.');
+  const name=nextBacktestCopyName(labelAtStart||names[inst]+' Backtest',reply.items);
+  const knownIds=new Set(reply.items.map(r=>r.strategy_id));
+  submitted=true;
+  const r=await api('/api/workspace/strategies/save',{name,instrument:inst,settings,principal_uid:owner});
+  if(!sameScope())return false;
+  if(r.name!==name||r.instrument!==inst||r.is_public!==false||typeof r.strategy_id!=='string'||!r.strategy_id||
+     knownIds.has(r.strategy_id)||typeof r.snapshot_hash!=='string'||!/^[0-9a-f]{64}$/.test(r.snapshot_hash))
+   throw Error('Invalid Backtest copy receipt. Check Strategy Library.');
+  confirmed=true;unconfirmedBacktestCopy=null;
+  // A user may edit the controls while the save request is pending. Keep
+  // that draft unchanged; only the exact captured revision can be opened.
+  if(sameDraft()){
+   dirty=false;showSavedActions(r);
+  }
+  toastMsg('Private Backtest copy saved · '+r.name);
+  try{await refreshLibrary(gen,{fresh:true});if(sameDraft()&&savedRevision===r){library.value=r.strategy_id;copyLegs.disabled=false;}}
+  catch(_){/* The copy receipt is already confirmed. */}
+  return sameDraft()&&savedRevision===r;
+ }catch(e){
+  if(sameScope()){
+   if(submitted&&!confirmed)unconfirmedBacktestCopy=stamp;
+   toastMsg(e.message);
+  }
+  return false;
+ }finally{setBuilderBusy(false);}
+}
+quickBacktest.onclick=async()=>{
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy||!S)return;
+ if(!builderDraftFieldsValid())return;
+ if(!savedRevision||dirty||!actions.querySelector('details')){
+  if(!await saveDraftBacktestCopy())return;
+ }
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy||dirty||!savedRevision)return;
+ if(!builderDraftFieldsValid())return;
+ const panel=actions.querySelector('details');
+ if(!panel)return;
+ // Use the same exact saved-revision coverage form and explicit Run.
+ // No Backtest, Paper or Live request is sent by saving or opening it.
  panel.open=true;
  panel.querySelector('summary')?.focus({preventScroll:true});
  panel.scrollIntoView({block:'start',behavior:'instant'});

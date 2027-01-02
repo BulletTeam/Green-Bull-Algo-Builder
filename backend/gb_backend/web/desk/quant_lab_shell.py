@@ -846,6 +846,12 @@ const quantPaper=(()=>{
      stop.type='button';stop.className='btn';stop.disabled=item.stop_requested===true||!!mutation;
      stop.onclick=()=>{if(gen===generation)stopSimulation(item,stop);};
      block.append(stop);
+     if(canReleaseExpired(item)){
+      const release=node('button','Release expired Paper slot');
+      release.type='button';release.className='btn';release.disabled=!!mutation;
+      release.onclick=()=>{if(gen===generation)releaseExpired(item,release);};
+      block.append(release);
+     }
     }
     list.append(block);
    }
@@ -995,6 +1001,30 @@ const quantPaper=(()=>{
   }catch(e){if(active()){mutation=null;if(current()&&button.isConnected)button.disabled=false;
     paperMessage=reasons[e.message]??'Stop was not confirmed. Check the stored run.';
     if(current()){paperStatus.textContent=paperMessage;ui();}}}
+ }
+ function canReleaseExpired(item){
+  return item?.execution_mode==='paper'&&item.status==='running'&&item.recovery_candidate===true&&
+    uuid.test(item.run_id??'')&&Number.isSafeInteger(item.version)&&item.version>=1&&item.version<Number.MAX_SAFE_INTEGER;
+ }
+ async function releaseExpired(item,button){
+  if(!current()||quantSession.account()!==account||mutation||!canReleaseExpired(item)||
+     !confirm('Release this expired Paper slot? Saved model positions and fills are kept for review. This will not simulate an exit or send a real order.'))return;
+  const uid=account,token={};mutation=token;button.disabled=true;ui();
+  const active=()=>account===uid&&quantSession.account()===uid&&mutation===token;
+  paperMessage=null;
+  try{
+   const r=await request('/api/workspace/trading/interrupt',{run_id:item.run_id,version:item.version});
+   if(!active())return;
+   if(r?.run_id!==item.run_id||r.checkpoint_status!=='interrupted'||
+      r.version!==item.version+1||r.live_orders_enabled!==false)
+    throw Error('Unexpected Paper release receipt.');
+   paperMessage='Expired Paper slot released. Saved model positions and fills are retained for review.';
+  }catch(e){if(active())paperMessage=e.message==='recovery_not_available'?
+   'Checkpoint changed or worker resumed. Review the refreshed saved runs.':
+   'Release was not confirmed. Review the refreshed saved runs before trying again.';}
+  finally{
+   if(active()){mutation=null;if(current())await refresh();}
+  }
  }
  mode.onchange=()=>{paperMessage=null;refresh(templates[Number(pick.value)-1]??null);};$('quantRunRefresh').onclick=()=>refresh();
  return {bind(uid){if(uid!==account||!uid){account=uid;mode.value='paper';mutation=null;paperMessage=null;clear();}},
