@@ -62,6 +62,14 @@ class ExactChartCaseIndex(unittest.TestCase):
                 with patch.object(gb,"STORE",fresh),patch.object(gb,"backtest",side_effect=AssertionError("No rerun")):
                     report=gb.vault_api("run",{"run_id":run})
                     settings=report["settings"]
+                    cases=report["result"]["an"]["by_case"]
+                    self.assertEqual([r["case_index"] for r in cases],[0,1])
+                    self.assertEqual([r["case_name"] for r in cases],["Same case","Same case"])
+                    self.assertEqual(len({r["k"] for r in cases}),2)
+                    for i,c in enumerate(cases):
+                        self.assertEqual(c["case_identity"],"exact_case_index")
+                        self.assertEqual((c["n"],c["net"]),(1,report["result"]["trades"][i]["net"]))
+                    self.assertEqual(sum(c["net"] for c in cases),130)
                     for i,source,stop,target in ((0,"dayo",10,20),(1,"dayh",30,40)):
                         trade=report["result"]["trades"][i]
                         chart=gb.vault_api("run_chart",{"run_id":run,"trade_index":i,"leg_index":0})

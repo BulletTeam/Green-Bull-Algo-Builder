@@ -189,6 +189,37 @@ def backtest_pnl_evidence(trades, capital):
     )
 
 
+def case_breakdown_stats(trades, capital):
+    """Separate strategy cases by the recorded positional identity, not name.
+
+    Names are mutable labels and can be identical across different cases.
+    The shared engine records its zero-based case index on each trade, which
+    also selects the retained chart settings. Older trades without that
+    identity remain separately grouped as unverified labels.
+    """
+    exact, legacy = {}, {}
+    for trade in trades:
+        name = trade.get("case")
+        name = name if isinstance(name, str) and name.strip() else "Unnamed case"
+        index = trade.get("case_index")
+        if type(index) is int and index >= 0:
+            prior_name, rows = exact.setdefault(index, (name, []))
+            if name != prior_name:
+                raise ValueError("Inconsistent recorded case identity")
+            rows.append(trade)
+        else:
+            legacy.setdefault(name, []).append(trade)
+    return [
+        dict(k=f"Case #{index + 1} · {name}", case_index=index, case_name=name,
+             case_identity="exact_case_index", **calc_stats(rows, capital))
+        for index, (name, rows) in sorted(exact.items())
+    ] + [
+        dict(k=f"Unverified case label · {name}", case_index=None, case_name=name,
+             case_identity="unverified_legacy_label", **calc_stats(rows, capital))
+        for name, rows in sorted(legacy.items())
+    ]
+
+
 def analyze(trades, cap, base):
     """ট্রেড তালিকা থেকে বিস্তারিত বিশ্লেষণ: টাইমিং, DD, RR, MAE/MFE, SL/TP what-if"""
     out = {"pnl_evidence": backtest_pnl_evidence(trades, cap)}
@@ -219,7 +250,7 @@ def analyze(trades, cap, base):
     out["by_slot"] = grp(slotk)
     out["by_dow"] = grp(lambda t: t["dow"], DOWN)
     out["by_reason"] = grp(lambda t: t["reason"])
-    out["by_case"] = grp(lambda t: t["case"])
+    out["by_case"] = case_breakdown_stats(trades, cap)
     out["by_type"] = grp(lambda t: "BASKET" if t.get("basket") else t["side"].split()[1] if len(t["side"].split()) > 1 else t["side"])
     dl = ["০ দিন (এক্সপায়ারি দিন)", "১ দিন", "২ দিন", "৩-৫ দিন", "৬-১০ দিন", "১১-২০ দিন", "২১+ দিন"]
     out["by_dte"] = grp(lambda t: bucket(t["dte"], [0, 1, 2, 5, 10, 20], dl), dl)
