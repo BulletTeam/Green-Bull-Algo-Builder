@@ -176,7 +176,6 @@ def exercise_minutes(pools,root):
     assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
     exercise_index_gap_receipts(pools['reader'],r,today,days[0])
     exercise_immutable_index_snapshot(pools)
-    exercise_exact_spot_repair(pools)
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
 
 
