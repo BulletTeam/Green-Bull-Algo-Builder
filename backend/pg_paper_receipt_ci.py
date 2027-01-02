@@ -353,6 +353,7 @@ def exercise_paper_receipt(pools):
                 assert t["state"]=="modeled_open_mark" and len(t["legs"])>2
                 break
         assert saw_pending and saw_reentry
+    exercise_expired_paper_release(pools,owner,other,pending_id,pending_store,ledger_state)
     print("PG PAPER TERMINAL TRACE PASS: invalid terminal event/mark/credit state unchanged; partial, mixed, closed and actual pending reentry preserved",flush=True)
     print("PG PAPER PLAIN CAS PASS: initial/model/clock/P&L/evidence mutations rejected; valid diagnostics, EOD relocation and open-position stop preserved",flush=True)
     print("PG PAPER CASE IDENTITY PASS: malformed case index/label rejected before synthetic ledger and plain CAS",flush=True)
@@ -391,6 +392,95 @@ def exercise_paper_receipt(pools):
     exercise_mobile_receipt(both_item,both,mixed_item,mixed,pending_item,pending_chart)
     print("PG PAPER CASE LIFECYCLE PASS: exact case/leg/event IDs, partial/mixed/closed, pending/reentry continuity, no read mutation, corrupt/stale/foreign unavailable, actual mobile",flush=True)
     print("PG PAPER MULTICASE RECEIPT PASS: selected older immutable Library hash, exact normalized input hash, all-case persisted model P&L, RLS, simulated-only ledger and actual mobile view",flush=True)
+
+
+def exercise_expired_paper_release(pools,owner,other,run,former_store,ledger_state):
+    """Owner-confirmed expired-slot route uses the existing versioned Paper CAS.
+
+    The fixture is an actual retained synthetic worker ledger with re-entered
+    open marks. Neither interruption, stale worker rejection nor reread may
+    change economic evidence or insert a modeled exit.
+    """
+    from starlette.testclient import TestClient
+    from pg_identity import PgIdentity
+    from desk_identity_api import create_app
+    w=pools["workspace"]
+    auth=PgIdentity(pools["identity"],w,market_reader=pools["reader"])
+    origin="https://desk.example"
+    release="/api/workspace/trading/interrupt"
+    stop="/api/workspace/trading/paper/stop"
+    runs="/api/workspace/trading/runs"
+    initial,initial_ledger=ledger_state(run)
+    assert initial["checkpoint_status"]=="running" and not initial["stop_requested"]
+    assert any(t["open"] for t in initial["snapshot"]["today"]) and initial_ledger[0]
+    version=initial["version"]
+    body=dict(run_id=str(run),version=version)
+    def current_raw():
+        with w.workspace(owner) as c:
+            return c.execute(text("SELECT snapshot FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r"),
+                dict(u=owner,r=run)).scalar_one()
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client, \
+         TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as stranger:
+        for cli,name,uid in ((client,"ci_paper_receipt_owner",owner),(stranger,"ci_paper_receipt_other",other)):
+            login=cli.post("/api/auth/login",json=dict(username=name,password="ci-paper-alert-fixture-password"))
+            assert login.status_code==200,login.text
+            cli.headers["X-GB-Principal"]=str(uid)
+        fresh=client.post(release,json=body)
+        assert fresh.status_code==400 and fresh.json()["error"]=="recovery_not_available",fresh.text
+        foreign=stranger.post(release,json=body)
+        assert foreign.status_code==404,foreign.text
+        switched=stranger.post(release,json=body,headers={"X-GB-Principal":str(owner)})
+        assert switched.status_code==409 and switched.json()["error"]=="profile_session_changed",switched.text
+        assert ledger_state(run)==(initial,initial_ledger)
+        stopped=client.post(stop,json=dict(run_id=str(run)))
+        assert stopped.status_code==200 and stopped.json()["stop_requested"] is True,stopped.text
+        assert stopped.json()["worker_acknowledged"] is False
+        # Age only the disposable synthetic checkpoint clock: the model
+        # snapshot, ledger and run version are unchanged.
+        with w.workspace(owner) as c:
+            assert c.execute(text("""UPDATE gb_private.strategy_runs
+                SET updated_at=clock_timestamp()-interval '181 seconds'
+                WHERE owner_id=:u AND run_id=:r AND version=:v"""),
+                dict(u=owner,r=run,v=version)).rowcount==1
+            receipt_before=read_chart(c,owner,run)
+        before,ledger_before=ledger_state(run)
+        raw_before=current_raw()
+        assert before["version"]==version and before["stop_requested"]
+        listed=client.get(runs)
+        assert listed.status_code==200,listed.text
+        listed=listed.json()
+        item=next(x for x in listed["items"] if x["run_id"]==str(run))
+        assert item["recovery_candidate"] is True and item["stop_requested"] is True and item["version"]==version
+        stale=client.post(release,json=dict(body,version=version+1))
+        assert stale.status_code==400 and stale.json()["error"]=="recovery_not_available",stale.text
+        assert ledger_state(run)==(before,ledger_before) and current_raw()==raw_before
+        result=client.post(release,json=body)
+        assert result.status_code==200,result.text
+        assert result.json()==dict(run_id=str(run),checkpoint_status="interrupted",version=version+1,
+                                    live_orders_enabled=False),result.text
+        after,ledger_after=ledger_state(run)
+        assert after["checkpoint_status"]=="interrupted" and after["version"]==version+1
+        assert after["stop_requested"] and ledger_after==ledger_before
+        assert current_raw()==dict(raw_before,status="interrupted",
+                msg="Expired worker checkpoint retained for review",recovery_disposition="owner_interrupted_expired")
+        with w.workspace(owner) as c:
+            receipt_after=read_chart(c,owner,run)
+        assert receipt_after["paper_receipt"]==receipt_before["paper_receipt"]
+        assert receipt_after["paper_lifecycle"]["cases"]==receipt_before["paper_lifecycle"]["cases"]
+        refreshed=client.get(runs)
+        assert refreshed.status_code==200,refreshed.text
+        refreshed=refreshed.json()
+        assert refreshed["paper_capacity"]["active"]==listed["paper_capacity"]["active"]-1
+        assert refreshed["paper_capacity"]["available"]==listed["paper_capacity"]["available"]+1
+        item=next(x for x in refreshed["items"] if x["run_id"]==str(run))
+        assert item["status"]=="interrupted" and item["recovery_candidate"] is False
+        again=client.post(release,json=body)
+        assert again.status_code==400 and again.json()["error"]=="recovery_not_available",again.text
+        try:former_store.stop_requested()
+        except RuntimeError as exc:assert str(exc)=="paper checkpoint conflict",exc
+        else:raise AssertionError("released worker renewed its previous version")
+        assert ledger_state(run)==(after,ledger_after)
+    print("PG PAPER EXPIRED SLOT RELEASE PASS: real authenticated owner CAS, fresh/foreign/stale rejected, prior ledger unchanged, capacity released",flush=True)
 
 
 def exercise_paper_alert(pools,owner,other,run,expected):
