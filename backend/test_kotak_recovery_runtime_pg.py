@@ -21,7 +21,7 @@ from gb_backend.brokers.common import native_execution as native
 from gb_backend.brokers.kotak import kotak_egress, kotak_instruments
 from gb_backend.database import reference_plans,reference_store
 from gb_backend.execution import kotak_runtime
-from gb_backend.execution.kotak_recovery_grant import mapping_fingerprint,read_recovery_grant
+from gb_backend.execution.kotak_recovery_grant import mapping_fingerprint,read_recovery_grant,close_recovery_grant
 from gb_backend.execution.kotak_recovery_policy import exact_recovery_candidate,pin_reviewed_horizon
 from gb_backend.execution import kotak_recovery_policy
 from gb_backend.execution.live_reconciliation import reserve_next_saved_live_action
@@ -83,9 +83,16 @@ def exercise_kotak_recovery_runtime(pools):
     entry_cap=dict(reference="GB0123456789ABCDEF10",symbol=symbol,exchange="NSE",segment="FNO",
         product="MIS",side="buy",quantity=100,limit_price="100.1",session_day=day)
     canonical=_run_provider_contract("N50",entry_cap,catalog,provider="kotak",certified_kotak=True)
-    mapping=dict(canonical,provider="kotak",instrument_key="321",trading_symbol=native_symbol,
-        freeze_quantity=500,tick_size_verified=True,master_day=day,broker_tick_raw="5",broker_price_precision=2)
-    mappings={("NSE",symbol):mapping}
+    master_rows={"321":dict(segment="nse_fo",instrument_type="OPTIDX",underlying_raw="NIFTY",
+        option_type="CE",expiry_epoch_raw=str(int(dt.datetime.combine(dt.date.fromisoformat(expiry),dt.time(),tzinfo=dt.timezone.utc).timestamp())),
+        strike_paise_raw="2500000",lot_raw="50",freeze_raw="500",tick_raw="5",precision_raw="2",
+        token="321",trading_symbol=native_symbol)}
+    master_source=dict(segment="nse_fo",master_day=day,same_day=True,rows=1,
+        sha256=sha256(json.dumps(master_rows,sort_keys=True).encode()).hexdigest())
+    with patch.object(kotak_instruments,"fetch",return_value=(master_rows,master_source)):
+        mappings=kotak_instruments.read_strategy_contract_mappings(Mock(),"https://cis.kotaksecurities.com",
+            consumer,[canonical],today=dt.date.fromisoformat(day))
+    mapping=mappings[("NSE",symbol)]
     route=dict(public(dict(data_mode="own",data_account_id=data,backup_account_id=None,
         execution_account_id=account,revision=1)),source_role="primary",scope="saved_default",
         providers={"data_account_id":"groww","execution_account_id":"kotak"})
@@ -185,7 +192,7 @@ def exercise_kotak_recovery_runtime(pools):
             with patch("broker_vault.decrypt_profile",return_value=dict(access_token=consumer,mobile="fixture",totp_secret="fixture",mpin="fixture",auto_connect=True)), \
                  patch("gb_backend.brokers.groww.groww_auth.totp_code",return_value="111111"), \
                  patch.object(kotak_egress,"open_executor_session",return_value=lease), \
-                 patch.object(kotak_instruments,"read_strategy_contract_mappings",return_value=mappings):
+                 patch.object(kotak_instruments,"fetch",return_value=(master_rows,master_source)):
                 rt.prime()
             rt.require_position_release_proof(build,primed=True)
             for name,method in (("certified_kotak_executor_context","context"),("read_approved_kotak_strategy_terms","approved_terms"),
@@ -281,6 +288,17 @@ def exercise_kotak_recovery_runtime(pools):
         rt,session,lease=new_runtime()  # actual durable existing grant, no renewed entry
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
         assert rt.recovery_context(owner,account,run)["session"] is session
+        _denied(lambda:rt.recovery_context(owner,uuid4(),run),"kotak_recovery_grant_scope_changed")
+        old_mapping=rt._mapping
+        rt._mapping={("NSE",symbol):dict(mapping,instrument_key="322")}
+        _denied(lambda:rt.recovery_context(owner,account,run),"kotak_recovery_grant_scope_changed")
+        rt._mapping=old_mapping
+        with w.workspace(owner) as c:
+            nested=c.begin_nested()
+            try:
+                close_recovery_grant(c,owner,run,clock(),reason="revoked")
+                _denied(lambda:rt.check_bound_grant(c,owner,run,recovery_action=True),"kotak_recovery_grant_unavailable")
+            finally:nested.rollback()
         def closing_candidate(qty):
             return dict(leg_id=str(leg),contract=canonical,side="sell",quantity=qty)
         _denied(lambda:rt.recovery_terms(owner,account,run,closing_candidate(150)),"kotak_recovery_not_confirmed_residual")
@@ -301,6 +319,10 @@ def exercise_kotak_recovery_runtime(pools):
                 # Prove real claim policy permits only this exact recovery despite
                 # emergency latch, then rollback this local synthetic timestamp
                 # test claim to exercise actual native freshness deterministically.
+                _denied(lambda:rt.permit_recovery_claim(c,owner,run,attempt,dict(evidence,account_risk_digest="d"*64),clock()),
+                        "kotak_recovery_claim_basis_changed")
+                _denied(lambda:rt.permit_recovery_claim(c,owner,run,attempt,dict(evidence,risk=dict(evidence["risk"],risk_reducing=False)),clock()),
+                        "kotak_recovery_claim_proof_invalid")
                 proof=rt.permit_recovery_claim(c,owner,run,attempt,evidence,clock())
                 nested=c.begin_nested()
                 try:claim_dispatch(c,owner,attempt,uuid4(),clock(),recovery_proof=proof)
