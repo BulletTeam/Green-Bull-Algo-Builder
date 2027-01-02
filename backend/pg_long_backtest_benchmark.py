@@ -40,6 +40,10 @@ def guard():
     """Explicit mode selection, before importing or connecting to PostgreSQL."""
     mode=os.getenv("GB_LONG_BACKTEST_BENCHMARK")
     wide=os.getenv("GB_LONG_WORKER_CAPACITY_BENCHMARK")=="wide-732d-four-leg"
+    warm=os.getenv("GB_LONG_WORKER_WARM_REBUILD")
+    if warm is not None and (warm!="approved-wide-732d" or not wide or mode!="ci-local-disposable"
+            or os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None):
+        raise SystemExit("Exact dedicated wide warm reconstruction fixture required")
     if wide and (mode!="ci-local-disposable"
             or os.getenv("GB_LONG_BACKTEST_SEED_MODE")!="fixture-copy"
             or os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None):
@@ -58,7 +62,8 @@ def guard():
                          "Disposable bounded 732 worker measurement",
                          "bounded-732-worker")
         if wide:
-            expected_review=("review/wide-732-worker-measurement-20270102",
+            expected_review=("review/verified-model-wide-warm-20270102" if warm=="approved-wide-732d"
+                             else "review/wide-732-worker-measurement-20270102",
                              "Disposable wide 732 four-leg worker measurement",
                              "wide-732-worker-measurement")
         if positive is not None and (not ci_local or positive!="approved-bounded-732d-single"):
