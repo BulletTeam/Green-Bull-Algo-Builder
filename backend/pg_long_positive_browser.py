@@ -5,6 +5,8 @@ invoke this helper, after its real complete independent SQL/worker/chart proof.
 No default admission, synthetic readiness, production provider or Live calls.
 """
 import json
+from dataclasses import asdict
+from hashlib import sha256
 import math
 import multiprocessing
 import os
@@ -69,71 +71,58 @@ def _fixture_limits(profile, policy, approved_profile_sha256, local_dir, core_di
     return limits
 
 
-def _supervisor(pipe, policy, profile, limits, local_dir, core_dir, socket_path):
-    """Separate trusted fixture process; child workers inherit only reduced env."""
-    identity = workspace = None
+def _supervisor(pipe, config_path, config_sha256):
+    """Dedicated synthetic process uses the same pinned production preparation."""
     readiness_server = readiness_thread = readiness_stop = admitted = None
     try:
         os.setsid()  # exact disposable supervisor process group for cleanup
         pipe.send(("started", os.getpid()))
-        # Credentials via anonymous local IPC, never argv/env/stdout. Only
-        # identity+workspace are needed by the supervisor; the grandchild
-        # receives the nonsecret bootstrap and opens workspace+reader vault.
-        operation, passwords = pipe.recv()
-        if operation != "init" or type(passwords) is not tuple or len(passwords) != 2:
+        operation, payload = pipe.recv()
+        if operation != "init" or payload is not None:
             raise ValueError("fixture supervisor initialization required")
-        from pg_runtime import RuntimePool
-        identity = RuntimePool("identity", passwords[0], port=5433, pool_size=1)
-        workspace = RuntimePool("workspace", passwords[1], port=5433, pool_size=1)
-        del passwords
-        if not identity.check_ready() or not workspace.check_ready():
-            raise ValueError("fixture supervisor role checkout failed")
-        service = dispatch.Dispatcher(identity, workspace, policy,
-            profile.engine_sha256, profile, limits, local_path=local_dir,
-            core_path=core_dir, slot_path=Path(local_dir) / "long_backtest.slot",
-            lease_seconds=300)
-        # The same actual admitted dispatcher now publishes its readiness
-        # over the production transport, not the test-only HTTP callback.
-        from gb_backend.strategy.long_backtest_supervisor_link import _ReadinessServer
-        admitted=threading.Event()
-        readiness_stop=threading.Event()
-        readiness_server=_ReadinessServer(service,socket_path,admitted)
-        readiness_thread=threading.Thread(target=readiness_server.serve,
-                                          args=(readiness_stop,),daemon=True)
-        readiness_thread.start()
-        pipe.send(("ok", None))
-        while True:
-            op, payload = pipe.recv()
-            if op == "close":
-                pipe.send(("ok", None))
-                break
+        from gb_backend.strategy.long_backtest_supervisor_bootstrap import (
+            prepare_supervisor,_checked_config_bytes,_verify_storage,
+        )
+        with prepare_supervisor(config_path,config_sha256) as (service,config):
+            from gb_backend.strategy.long_backtest_supervisor_link import _ReadinessServer
+            admitted=threading.Event()
+            readiness_stop=threading.Event()
+            readiness_server=_ReadinessServer(service,config.socket_path,admitted)
+            readiness_thread=threading.Thread(target=readiness_server.serve,
+                                              args=(readiness_stop,),daemon=True)
+            readiness_thread.start()
             try:
-                if op == "readiness":
-                    # Strictly read-only, no tick or archive scan.
-                    result = service.readiness(*payload)
-                elif op == "tick":
-                    # Never reached from the HTTP callback.
-                    admitted.clear()
-                    result = service.tick(payload)
-                    admitted.set()
-                else:
-                    raise ValueError("unknown fixture supervisor command")
-            except Exception as exc:
-                # Do not put raw exceptions, vault paths or credentials on IPC.
-                pipe.send(("error", type(exc).__name__))
-            else:
-                pipe.send(("ok", result))
+                pipe.send(("ok", None))
+                while True:
+                    op, payload = pipe.recv()
+                    if op == "close":
+                        pipe.send(("ok", None))
+                        break
+                    try:
+                        if op == "readiness":
+                            result = service.readiness(*payload)
+                        elif op == "tick":
+                            # The manual *disposable* pump uses the same
+                            # pinned config/storage checks before real dispatch.
+                            admitted.clear()
+                            _checked_config_bytes(config_path,config_sha256)
+                            _verify_storage(service.identity,config.core_data_dir,config.port)
+                            result = service.tick(payload)
+                            admitted.set()
+                        else:
+                            raise ValueError("unknown fixture supervisor command")
+                    except Exception as exc:
+                        pipe.send(("error", type(exc).__name__))
+                    else:
+                        pipe.send(("ok", result))
+            finally:
+                admitted.clear()
+                readiness_stop.set()
+                readiness_thread.join(timeout=3)
+                readiness_server.close()
     except EOFError:
         pass
     finally:
-        if admitted is not None:admitted.clear()
-        if readiness_stop is not None:readiness_stop.set()
-        if readiness_thread is not None:readiness_thread.join(timeout=3)
-        if readiness_server is not None:readiness_server.close()
-        if workspace is not None:
-            workspace.dispose()
-        if identity is not None:
-            identity.dispose()
         pipe.close()
 
 
@@ -146,8 +135,22 @@ class _SupervisorClient:
         ctx = multiprocessing.get_context("spawn")
         self._pipe, child = ctx.Pipe()
         self.socket_path=Path(local_dir)/"long-ready.sock"
+        # Explicit disposable synthetic identity only, separate from the
+        # historical child envelope; never pass a real or all-service vault.
+        from credential_vault import create_private
+        from gb_backend.strategy.long_backtest_supervisor_bootstrap import provision_identity_envelope
+        identity_vault=Path(local_dir)/"test-supervisor-identity"
+        provision_identity_envelope(identity_vault,5433,pw["identity"])
+        config_path=Path(local_dir)/"test-historical-supervisor.json"
+        config=dict(version=1,port=5433,engine_sha256=profile.engine_sha256,
+                    policy=policy.receipt(),profile=asdict(profile),limits=asdict(limits),
+                    identity_vault=str(identity_vault),local_path=str(local_dir),
+                    core_data_dir=str(core_dir),socket_path=str(self.socket_path),lease_seconds=300)
+        raw=json.dumps(config,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        create_private(config_path,raw)
+        config_sha256=sha256(raw).hexdigest()
         self._proc = ctx.Process(target=_supervisor,
-            args=(child, policy, profile, limits, str(local_dir), str(core_dir), str(self.socket_path)),
+            args=(child, str(config_path), config_sha256),
             name="gb-disposable-positive-supervisor")
         env = {runtime.ENABLED: "1", runtime.DIRECTORY: str(vault),
                runtime.PORT: "5433", "GB_PG_DISPOSABLE": os.environ["GB_PG_DISPOSABLE"],
@@ -167,7 +170,7 @@ class _SupervisorClient:
             if status != "started" or pid != self._proc.pid or os.getpgid(pid) != pid:
                 raise RuntimeError("fixture supervisor process identity invalid")
             self._group = True
-            self._call("init", (pw["identity"], pw["workspace"]), 15)
+            self._call("init", None, 15)
         except BaseException:
             child.close()
             self.close()
