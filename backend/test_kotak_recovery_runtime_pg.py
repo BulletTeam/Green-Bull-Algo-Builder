@@ -42,6 +42,12 @@ def _denied(fn,code):
     except Denied as exc:assert str(exc)==code,(str(exc),code)
     else:raise AssertionError("unexpected recovery acceptance: "+code)
 
+ 
+def _native_denied(fn,code):
+    try:fn()
+    except NeoError as exc:assert str(exc)==code,(str(exc),code)
+    else:raise AssertionError("unexpected native acceptance: "+code)
+
 
 def exercise_kotak_recovery_runtime(pools):
     w=pools["workspace"]
@@ -362,11 +368,19 @@ def exercise_kotak_recovery_runtime(pools):
             kotak_account_proof=lambda *args:True,authorize=lambda *args:True,clock=clock)
         pre_posts=list(posts)
         with patch.object(native,"request",side_effect=AssertionError("invalid permit reached fake wire")) as denied_wire:
-            _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
-            _denied(lambda:direct._permit("submit",residual_terms,dict(contract,expiry=day)),"outside_regular_session")
+            _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            _native_denied(lambda:direct._permit("submit",residual_terms,dict(contract,expiry=day)),"outside_regular_session")
+            alternate=native.NativeExecution("dhan",session,"synthetic_account",token="fake-token",
+                authorize=lambda *args:True,clock=clock)
+            _native_denied(lambda:alternate._permit("submit",residual_terms,contract),"outside_regular_session")
+            later=now[0]
+            try:
+                now[0]=dt.datetime(2026,12,16,10,15,tzinfo=dt.timezone.utc)
+                _native_denied(lambda:direct._permit("submit",residual_terms,contract),"outside_regular_session")
+            finally:now[0]=later
             for proof in (False,None,dict(authority="recovery")):
                 direct.authorize=lambda *args:proof
-                _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+                _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
             cert=dict(authority="recovery",claim_id=residual_claim,broker_whitelist_verified=True,
                       operator_approved=True,permit_until=(clock()+dt.timedelta(minutes=1)).isoformat())
             for bad_account,bad_terms,bad_cert in (
@@ -375,12 +389,12 @@ def exercise_kotak_recovery_runtime(pools):
                 (ucc,residual_terms,dict(cert,permit_until=clock().isoformat()))):
                 permit=native._RecoveryWirePermit(bad_cert,bad_account,"submit",bad_terms,contract,None)
                 direct.authorize=lambda *args:permit
-                _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+                _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
             permit=native._RecoveryWirePermit(cert,ucc,"submit",residual_terms,contract,None)
             # Consume once without sending: replay may never reach wire.
             assert permit.consume(ucc,"submit",residual_terms,contract,None,clock())
             direct.authorize=lambda *args:permit
-            _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            _native_denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
             denied_wire.assert_not_called()
         assert posts==pre_posts
         residual_oid=submit(exit2,residual_terms,residual_report,residual_claim)
