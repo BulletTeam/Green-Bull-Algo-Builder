@@ -143,7 +143,14 @@ def reviewed_pair(calendar, equity_segment, stamp):
             and b[0][1] >= NOMINAL_SPANS[0][1]):
         return result("ready", model=NOMINAL_SPANS)
     if a != b:
-        return result("conflict", "reviewed_calendar_session_mismatch")
+        # Exchanges can deliberately declare different segment hours, e.g.
+        # equity's special session ends before F&O. Known overlapping spans
+        # are not missing or contradictory source evidence. They are an
+        # unsupported model geometry, with an explicitly calculable common
+        # grid. Completely disjoint hours cannot form a paired session.
+        if common:
+            return result("engine_unsupported", "reviewed_different_segment_hours_engine_unsupported")
+        return result("conflict", "reviewed_disjoint_segment_sessions")
     if len(a) > 1:
         return result("engine_unsupported", "reviewed_split_session_engine_unsupported")
     return result("engine_unsupported", "reviewed_non_nominal_session_engine_unsupported")
