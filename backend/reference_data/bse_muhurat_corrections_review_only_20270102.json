@@ -1,0 +1,169 @@
+{
+  "schema": "bse_special_session_correction_review_v1",
+  "state": "review_only_not_applied",
+  "production_mutation": false,
+  "scope": "BSE_EQ only; no inference about BSE_FNO or other calendar rows",
+  "original_evidence": "Owner-approved read-only VPS spot gap receipts, exact old calendar digests reconstructed; observed on 2027-01-02.",
+  "correction_csv": "bse_muhurat_corrections_review_only_20270102.csv",
+  "required_before_any_production_use": [
+    "Read back exact current calendar digest in authorized primary application/DB context and compare entire old canonical row.",
+    "Use separately reviewed append-only calendar supersession retaining both versions and explicit old digest witness; the existing calendar importer intentionally refuses conflicting rows.",
+    "Revalidate dependent model/source receipts and exact affected dates against superseding calendar; do not mark a stale archive complete.",
+    "Recheck source-specific exact timestamp grid after supersession; never manufacture missing minute rows.",
+    "No provider calls, production write, order, deployment, or DB lock authorization implied by this packet."
+  ],
+  "entries": [
+    {
+      "segment": "BSE_EQ",
+      "instrument": "SEN",
+      "trade_day": "2024-11-01",
+      "old_canonical": {
+        "status": "open",
+        "spans": [
+          [
+            555,
+            930
+          ]
+        ],
+        "source_url": "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20241101_F_0000.CSV",
+        "evidence_digest": "7fa8512af8dcad292b01bc0125e17ff42cd11f71e0bb1ef9931a1fb667597a48"
+      },
+      "candidate": {
+        "status": "open",
+        "start": "18:00",
+        "end": "19:00",
+        "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241019-1",
+        "notice_id": "20241019-1",
+        "source_checked_at": "2027-01-02T16:59:47+00:00",
+        "corroboration_urls": [
+          "https://nsearchives.nseindia.com/content/circulars/CMTR64628.pdf",
+          "https://newsonair.gov.in/bse-nse-conducts-muhurat-trading-on-occasion-of-diwali/"
+        ]
+      },
+      "old_gap_artifact": {
+        "state": "provider_grid_missing",
+        "expected": 375,
+        "observed_regular_grid": 0,
+        "duplicate_count": 0,
+        "shared_overlap": 0,
+        "observed_minute_spans_on_regular_grid": []
+      },
+      "corrected_spot_coverage": {
+        "state": "exact_grid_observed_readonly_not_published",
+        "expected_minutes": 60,
+        "verified_minutes": 60
+      },
+      "actual_shared_readback": {
+        "source": "upstox_spot",
+        "scope": "2024-11-01 18:00 inclusive through 19:00 exclusive IST",
+        "minute_span": [
+          1080,
+          1140
+        ],
+        "row_count": 60,
+        "distinct_minute_count": 60,
+        "duplicate_count": 0,
+        "receipt_id": "87422d31-30d0-4a9d-9380-ed5f1f6600f0",
+        "result": "Success",
+        "verified_readback_at": "2027-01-02",
+        "explanation": "All 60 possible integer wall-minute keys within the exact reviewed interval were observed. The old regular-grid audit saw zero because the real session was outside that grid."
+      }
+    },
+    {
+      "segment": "BSE_EQ",
+      "instrument": "SEN",
+      "trade_day": "2025-10-21",
+      "old_canonical": {
+        "status": "open",
+        "spans": [
+          [
+            555,
+            930
+          ]
+        ],
+        "source_url": "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20251021_F_0000.CSV",
+        "evidence_digest": "0cd9d0cba55d58986fb03634115eb486878e3e9f76ead076a0e4d452f724fe8e"
+      },
+      "candidate": {
+        "status": "open",
+        "start": "13:45",
+        "end": "14:45",
+        "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250922-21",
+        "notice_id": "20250922-21",
+        "source_checked_at": "2027-01-02T16:59:47+00:00",
+        "corroboration_urls": [
+          "https://www.bseindices.com/Downloads/MediaRelease/Special_Trading_Session_for_BSE_Indices_20252609.pdf"
+        ]
+      },
+      "old_gap_artifact": {
+        "state": "provider_grid_missing",
+        "expected": 375,
+        "observed_regular_grid": 60,
+        "duplicate_count": 0,
+        "shared_overlap": 60,
+        "observed_minute_spans_on_regular_grid": [
+          [
+            825,
+            885
+          ]
+        ]
+      },
+      "corrected_spot_coverage": {
+        "state": "exact_grid_observed_readonly_not_published",
+        "expected_minutes": 60,
+        "verified_minutes": 60
+      }
+    }
+  ],
+  "residual_audited_spot_gaps": [
+    {
+      "day": "2024-12-12",
+      "minute_ist": 582,
+      "indices": [
+        "BN",
+        "N50",
+        "FIN",
+        "SEN"
+      ]
+    },
+    {
+      "day": "2025-03-25",
+      "minute_ist": 642,
+      "indices": [
+        "BN",
+        "N50",
+        "FIN",
+        "SEN"
+      ]
+    },
+    {
+      "day": "2025-04-04",
+      "minute_ist": 717,
+      "indices": [
+        "BN",
+        "N50",
+        "FIN",
+        "SEN"
+      ]
+    },
+    {
+      "day": "2025-04-23",
+      "minute_ist": 636,
+      "indices": [
+        "BN",
+        "N50",
+        "FIN",
+        "SEN"
+      ]
+    }
+  ],
+  "coverage_summary": {
+    "original_audited_partial_index_days": 18,
+    "verified_false_gap_index_days": 2,
+    "remaining_unresolved_in_original_audit": 16,
+    "complete_full_db_claim": false,
+    "requested_2025_2026_original_audited_partial_index_days": 13,
+    "requested_2025_2026_confirmed_remaining_partial_index_days": 12,
+    "notes": "Both special-session false gaps verified from exact source-specific timestamp evidence. This count is limited to the original 18-row partial-day audit, not the entire requested shared/private DB coverage. Actual DB calendar supersession, publication, full two-year source coverage and lock remain unverified."
+  }
+}
