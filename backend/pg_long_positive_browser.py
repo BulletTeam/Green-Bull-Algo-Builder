@@ -69,9 +69,10 @@ def _fixture_limits(profile, policy, approved_profile_sha256, local_dir, core_di
     return limits
 
 
-def _supervisor(pipe, policy, profile, limits, local_dir, core_dir):
+def _supervisor(pipe, policy, profile, limits, local_dir, core_dir, socket_path):
     """Separate trusted fixture process; child workers inherit only reduced env."""
     identity = workspace = None
+    readiness_server = readiness_thread = readiness_stop = admitted = None
     try:
         os.setsid()  # exact disposable supervisor process group for cleanup
         pipe.send(("started", os.getpid()))
@@ -91,6 +92,15 @@ def _supervisor(pipe, policy, profile, limits, local_dir, core_dir):
             profile.engine_sha256, profile, limits, local_path=local_dir,
             core_path=core_dir, slot_path=Path(local_dir) / "long_backtest.slot",
             lease_seconds=300)
+        # The same actual admitted dispatcher now publishes its readiness
+        # over the production transport, not the test-only HTTP callback.
+        from gb_backend.strategy.long_backtest_supervisor_link import _ReadinessServer
+        admitted=threading.Event()
+        readiness_stop=threading.Event()
+        readiness_server=_ReadinessServer(service,socket_path,admitted)
+        readiness_thread=threading.Thread(target=readiness_server.serve,
+                                          args=(readiness_stop,),daemon=True)
+        readiness_thread.start()
         pipe.send(("ok", None))
         while True:
             op, payload = pipe.recv()
@@ -103,7 +113,9 @@ def _supervisor(pipe, policy, profile, limits, local_dir, core_dir):
                     result = service.readiness(*payload)
                 elif op == "tick":
                     # Never reached from the HTTP callback.
+                    admitted.clear()
                     result = service.tick(payload)
+                    admitted.set()
                 else:
                     raise ValueError("unknown fixture supervisor command")
             except Exception as exc:
@@ -114,6 +126,10 @@ def _supervisor(pipe, policy, profile, limits, local_dir, core_dir):
     except EOFError:
         pass
     finally:
+        if admitted is not None:admitted.clear()
+        if readiness_stop is not None:readiness_stop.set()
+        if readiness_thread is not None:readiness_thread.join(timeout=3)
+        if readiness_server is not None:readiness_server.close()
         if workspace is not None:
             workspace.dispose()
         if identity is not None:
@@ -129,8 +145,9 @@ class _SupervisorClient:
         self._timeout = max(120, math.ceil(limits.wall_millis / 1000) + 90)
         ctx = multiprocessing.get_context("spawn")
         self._pipe, child = ctx.Pipe()
+        self.socket_path=Path(local_dir)/"long-ready.sock"
         self._proc = ctx.Process(target=_supervisor,
-            args=(child, policy, profile, limits, str(local_dir), str(core_dir)),
+            args=(child, policy, profile, limits, str(local_dir), str(core_dir), str(self.socket_path)),
             name="gb-disposable-positive-supervisor")
         env = {runtime.ENABLED: "1", runtime.DIRECTORY: str(vault),
                runtime.PORT: "5433", "GB_PG_DISPOSABLE": os.environ["GB_PG_DISPOSABLE"],
@@ -293,7 +310,7 @@ def _expand_only_fixture_quotas(core, policy):
 @contextmanager
 def _tls_server(auth, supervisor, directory):
     from gb_backend.web.desk_identity_api import create_app
-    from gb_backend.web.desk.long_backtest import LongBacktestHttp, PATHS
+    from gb_backend.web.desk.long_backtest import SupervisorLongBacktestHttp, PATHS
     import uvicorn
     path = Path(directory)
     cert, key = path/"positive-fixture-cert.pem", path/"positive-fixture-key.pem"
@@ -305,10 +322,14 @@ def _tls_server(auth, supervisor, directory):
     sock.bind(("127.0.0.1",0))
     port = sock.getsockname()[1]
     origin = "https://127.0.0.1:" + str(port)
-    # Default app must never register this test admission.
+    # Default app has no long admission. This measured, separately running
+    # dispatcher is reached by the explicit production local socket route.
     assert not PATHS.intersection(r.path for r in create_app(None,origin,auth=auth).routes)
+    production=SupervisorLongBacktestHttp(supervisor.socket_path,5433)
+    assert PATHS.issubset(r.path for r in create_app(None,origin,auth=auth,
+                        long_backtest_supervisor_api=production).routes)
     app = create_app(None, origin, auth=auth, quant_test_build=True,
-                    long_backtest_test_api=LongBacktestHttp(supervisor.readiness))
+                     long_backtest_supervisor_api=production)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
         ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="error", access_log=False))
     thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
