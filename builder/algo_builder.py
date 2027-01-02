@@ -18787,6 +18787,29 @@ def completed_backtest_charts(D, settings, result):
                                   if all(k in e for k in ("time","price","lots"))])
             body["case_index"] = trade.get("case_index")
             try:
+                if (not trade.get("basket") and not trade.get("open") and
+                        isinstance(body.get("legs"), list) and len(body["legs"]) > 1):
+                    # The single-leg report's exit is the quantity-weighted
+                    # average of all exits. The last chart marker instead
+                    # belongs to the terminal modeled event on that candle.
+                    # Both existing event fields must agree; keep the report
+                    # immutable and do not fabricate a marker from an average.
+                    events = body.get("exit_details")
+                    last_leg = body["legs"][-1]
+                    if not isinstance(events, list) or len(events) != len(body["legs"]):
+                        raise ValueError("recorded terminal exit unavailable")
+                    last_event = events[-1]
+                    if type(last_event) is not dict or type(last_leg) is not dict:
+                        raise ValueError("recorded terminal exit unavailable")
+                    final_price = last_event.get("price")
+                    if (last_event.get("kind") != "exit" or
+                            type(last_event.get("minute")) is not int or
+                            last_event["minute"] != day_int(body["date"])*1440 + hm(body["out"]) or
+                            last_event.get("time") != body["out"] or last_leg.get("t") != body["out"] or
+                            type(final_price) not in (int, float) or not math.isfinite(final_price) or
+                            final_price != last_leg.get("px") or last_event.get("lots") != last_leg.get("q")):
+                        raise ValueError("recorded terminal exit identity mismatch")
+                    body["exit"] = final_price
                 chart = clean(chart_data(D, settings, body))
                 if not chart.get("spot") or not chart.get("prem"):
                     chart = {"state":"unavailable","reason":"recorded chart candles unavailable"}
