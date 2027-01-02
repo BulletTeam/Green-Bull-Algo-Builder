@@ -47,11 +47,11 @@ def _prepare_kotak_runtime(auth,runtime_dir,environment):
 
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
-    quant_mode=os.environ.get("GB_QUANT_LAB_MODE","off")
-    if quant_mode not in ("off","browser_test"):
+    quant_mode=os.environ.get("GB_QUANT_LAB_MODE","release")
+    if quant_mode not in ("off","browser_test","release"):
         raise ValueError("Invalid Quant Lab mode")
-    if quant_mode=="browser_test" and os.environ.get("GB_LIVE_EXECUTION")=="authorized":
-        raise ValueError("The browser test cannot run with Live execution enabled")
+    if quant_mode in ("browser_test","release") and os.environ.get("GB_LIVE_EXECUTION")=="authorized":
+        raise ValueError("Quant Lab requires Live execution disabled; use explicit off for the legacy authorized runtime")
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
     if quant_mode=="browser_test" and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
@@ -167,4 +167,4 @@ def app_factory():
                         if kotak_runtime is not None:await asyncio.to_thread(kotak_runtime.close)
                 finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan,
-                      quant_test_build=quant_mode=="browser_test")
+                      quant_test_build=quant_mode=="browser_test", quant_release=quant_mode=="release")

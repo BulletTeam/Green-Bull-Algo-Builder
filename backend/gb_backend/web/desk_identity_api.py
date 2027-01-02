@@ -99,7 +99,7 @@ def _sharing_body(method, body):
     return {k: v.lower() if k in ('prefix', 'recipient') else v for k, v in body.items()}
 
 
-def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False):
+def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False, quant_release=False):
     from .private_upstox_status import (PATH as intake_status_path, PRIVATE_DATES_PATH, owner_archive_dates, owner_status)
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -109,10 +109,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     operational=admin_panel and hasattr(auth,'holdings')
-    if type(quant_test_build) is not bool:raise ValueError("Invalid Quant Lab test flag")
-    if quant_test_build and (not operational or getattr(auth,"market_reader",None) is None or
-                            getattr(auth,"live_execution_enabled",False) is not False):
-        raise ValueError("Quant Lab browser test needs canonical PostgreSQL and disabled Live execution")
+    if type(quant_test_build) is not bool or type(quant_release) is not bool or (quant_test_build and quant_release):
+        raise ValueError("Invalid Quant Lab mode flags")
+    quant_surface=quant_test_build or quant_release
+    if quant_surface and (not operational or getattr(auth,"market_reader",None) is None or
+                          getattr(auth,"live_execution_enabled",False) is not False or
+                          getattr(auth,"kotak_live_execution_enabled",False) is not False):
+        raise ValueError("Quant Lab needs canonical PostgreSQL and disabled Live execution")
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
@@ -617,7 +620,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
-                if path==QUANT_WARM_HEALTH and quant_test_build:
+                if path==QUANT_WARM_HEALTH and quant_surface:
                     adm=await run_in_threadpool(auth.me,token)
                     if adm["role"]!="owner":raise Denied("forbidden")
                     if expected is not None and expected!=adm["uid"]:
@@ -712,7 +715,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
             if not isinstance(body, dict):
                 raise ValueError('invalid body')
-            if path==QUANT_WARM and quant_test_build:
+            if path==QUANT_WARM and quant_surface:
                 return await warm_inputs(body,token,expected)
             if path == '/api/auth/login' and set(body)=={'username','password'}:
                 raw_token = await run_in_threadpool(auth.login,body['username'],body['password'],request.client.host if request.client else 'unknown')
@@ -840,18 +843,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         except Exception:
             return response({'error':'identity_service_unavailable'},503)
 
-    async def quant_browser_test(request):
+    async def quant_document(request):
         if request.url.scheme!="https" or request.headers.get("host")!=parsed.netloc:
             return response({'error':'https_required'},403)
         from .desk.quant_lab_shell import quant_lab_preview_document
         from .desk.routes import SECURITY_HEADERS
-        doc,policy=await run_in_threadpool(quant_lab_preview_document)
+        doc,policy=await run_in_threadpool(quant_lab_preview_document,release=quant_release)
         return HTMLResponse(doc,headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,
                                          "X-Robots-Tag":"noindex, nofollow"})
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
-    if quant_test_build:
-        routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
+    if quant_surface:
+        routes.extend([Route('/quant-lab',quant_document,methods=['GET']),
                        Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
