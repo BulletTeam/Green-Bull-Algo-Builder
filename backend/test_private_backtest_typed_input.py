@@ -118,7 +118,7 @@ class PrivateTypedInputTests(TestCase):
                  side_effect=lambda *,offset,size,**_:tuple(packets[offset:offset+size])):
             prepared=typed.read_private_provider_manifest_history(p,r,u,a,b,m,POLICY)
         with patch.object(typed,"calendar_rows",return_value=cal), \
-             patch.object(source.assert_current_manifest_locked,return_value=True):
+             patch.object(source,"assert_current_manifest_locked",return_value=True):
             self.assertTrue(typed.assert_current_private_source_locked(p,Mock(),r,u,a,b,prepared))
             # A closed day is not represented by a manifest entry; changing
             # its review must still invalidate the full-window proof.
@@ -140,20 +140,20 @@ def exercise_private_typed_history(pool, reader, ingest, owner, account, binding
     from pathlib import Path
     from gb_backend.database.private_upstox_backtest import load_batches
 
-    first,last=date(2023,2,6),date(2023,2,7)
+    first,last=date(2011,7,4),date(2011,7,5)
     days=(first,last)
     reviews={}
     for day in days:
         for seg in ("NSE_EQ","NSE_FNO"):
             row=session_row(seg,day.isoformat(),"open",URL,[("09:15","15:30",URL)])
-            row["source_review"]=dict(fetched_at="2023-02-08T00:00:00+00:00",
+            row["source_review"]=dict(fetched_at="2011-07-06T00:00:00+00:00",
                 valid_from=day.isoformat(),valid_through=day.isoformat())
             reviews[seg,day.isoformat()]=row
     plan=dict(version=1,kind="calendar",source="official_exchange_circular",
         scope=dict(first=first.isoformat(),last=last.isoformat()),
         observations=[reviews[k] for k in sorted(reviews)])
     assert apply_reference(ingest,plan,report(plan)["sha256"])["state"]=="imported"
-    identity=contract(date(2023,2,23),"991003")
+    identity=contract(date(2011,7,28),"991003")
     for day in days:
         for item in (packet(day,reviews["NSE_EQ",day.isoformat()]),
                      packet(day,reviews["NSE_FNO",day.isoformat()],identity)):
@@ -190,7 +190,7 @@ def exercise_private_typed_history(pool, reader, ingest, owner, account, binding
             assert engine.np.array_equal(a,b,equal_nan=True)
     with pool.workspace(owner) as c:
         assert typed.assert_current_private_source_locked(pool,c,reader,owner,account,binding,prepared)
-    other=archive.exact_option_identity("NSE_FO|991004|23-02-2023","FIN","2023-02-23",
+    other=archive.exact_option_identity("NSE_FO|991004|28-07-2011","FIN","2011-07-28",
         "10050","CE",False,40,"FINNIFTY OTHER CE")
     assert archive.publish(pool,owner,account,binding,
         packet(first,reviews["NSE_FNO",first.isoformat()],other),today=TODAY)=="stored"
