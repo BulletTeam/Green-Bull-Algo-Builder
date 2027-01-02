@@ -43,6 +43,34 @@ class LongBenchmarkGuardTests(TestCase):
             with patch.dict(os.environ,LOCAL,clear=True),patch.object(Path,"resolve",return_value=Path("/tmp/elsewhere")):
                 with self.assertRaises(SystemExit):benchmark.guard()
 
+    def test_exact_hosted_positive_tuple_and_marker(self):
+        # Pure authorization predicates only; these are not an actual CI
+        # marker or a database run. Existing measurement tuple stays exact.
+        common=dict(LOCAL,GB_LONG_BACKTEST_BENCHMARK="ci-local-disposable",
+                    GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",RUNNER_OS="Linux",
+                    GITHUB_REPOSITORY="BulletTeam/Green-Bull-Algo-Builder",GITHUB_EVENT_NAME="pull_request")
+        measure=dict(common,GITHUB_HEAD_REF="review/bounded-732-worker-capacity-20270102",
+            GITHUB_WORKFLOW="Disposable bounded 732 worker measurement",GITHUB_JOB="bounded-732-worker")
+        positive=dict(common,GITHUB_HEAD_REF="review/bounded-732-positive-browser-20270102",
+            GITHUB_WORKFLOW="Disposable bounded 732 positive browser",GITHUB_JOB="bounded-732-positive-browser",
+            GB_LONG_WORKER_POSITIVE_FIXTURE="approved-bounded-732d-single")
+        with patch.object(Path,"resolve",lambda p,strict=True:p), \
+                patch.object(Path,"read_text",return_value="18\n"), \
+                patch.object(Path,"is_file",return_value=True):
+            for env in (measure,positive):
+                with patch.dict(os.environ,env,clear=True):self.assertEqual(benchmark.guard(),(DIR,SID))
+            for key,value in (("GITHUB_HEAD_REF","other"),("GITHUB_WORKFLOW","other"),
+                    ("GITHUB_JOB","other"),("GITHUB_ACTIONS","false"),("RUNNER_ENVIRONMENT","self-hosted"),
+                    ("RUNNER_OS","Windows"),("GITHUB_REPOSITORY","other/other"),("GITHUB_EVENT_NAME","push"),
+                    ("GB_LONG_WORKER_POSITIVE_FIXTURE",""),("GB_LONG_BACKTEST_BENCHMARK","local-disposable"),
+                    ("GB_LONG_BACKTEST_BENCHMARK","disposable")):
+                with self.subTest(key=key,value=value),patch.dict(os.environ,dict(positive,**{key:value}),clear=True):
+                    with self.assertRaises(SystemExit):benchmark.guard()
+            for env in ({k:v for k,v in positive.items() if k!="GB_LONG_WORKER_POSITIVE_FIXTURE"},
+                        dict(measure,GB_LONG_WORKER_POSITIVE_FIXTURE="approved-bounded-732d-single")):
+                with patch.dict(os.environ,env,clear=True),self.assertRaises(SystemExit):
+                    benchmark.guard()
+
     def test_connected_cluster_requires_all_witnesses(self):
         def admin(changed=None):
             answers=[(DIR,),(SID,),("127.0.0.1",5433,"gb_admin"),

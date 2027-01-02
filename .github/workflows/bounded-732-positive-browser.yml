@@ -1,0 +1,99 @@
+name: Disposable bounded 732 positive browser
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'backend/pg_long_worker_capacity_benchmark.py'
+      - 'backend/pg_long_positive_browser.py'
+      - 'backend/pg_long_backtest_benchmark.py'
+      - 'backend/gb_backend/strategy/long_backtest_worker_capacity.py'
+      - '.github/workflows/bounded-732-positive-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  bounded-732-positive-browser:
+    if: github.repository == 'BulletTeam/Green-Bull-Algo-Builder' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/bounded-732-positive-browser-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install signed PostgreSQL 18 packages from official PGDG
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID" = ubuntu
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          curl --fail --silent --show-error --location 'https://www.postgresql.org/media/keys/ACCC4CF8.asc' --output "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$key" /usr/share/keyrings/gb-pgdg.asc
+          printf 'deb [signed-by=/usr/share/keyrings/gb-pgdg.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/gb-pgdg.list >/dev/null
+          sudo apt-get update -o Acquire::Retries=2
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-18 postgresql-client-18
+          /usr/lib/postgresql/18/bin/postgres --version
+      - name: Install isolated worker fixture dependencies
+        shell: bash
+        run: python -m pip install 'psycopg[binary]' sqlalchemy alembic cryptography starlette httpx httpx2 uvicorn numpy pandas requests playwright
+      - name: Install isolated Chromium for actual browser acceptance
+        shell: bash
+        run: python -m playwright install --with-deps chromium
+      - name: Actual measured 732-day worker and positive HTTP/browser acceptance
+        shell: bash
+        env:
+          GB_PG_DISPOSABLE: 'yes'
+          GB_PG_FIXTURE_PASSWORD: disposable-ci-fixture
+          GB_PG_PORT: '5433'
+          GB_LONG_BACKTEST_BENCHMARK: ci-local-disposable
+          GB_LONG_BACKTEST_SEED_MODE: fixture-copy
+          GB_LONG_WORKER_CAPACITY_BENCHMARK: bounded-732d-single
+          GB_LONG_WORKER_POSITIVE_FIXTURE: approved-bounded-732d-single
+          PYTHONDONTWRITEBYTECODE: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          NUMEXPR_NUM_THREADS: '1'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_ACTIONS" = true
+          export LC_ALL=C
+          unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+          test -z "$(ss -H -ltn 'sport = :5433')"
+          root=$(mktemp -d /tmp/gb-long-pg-XXXXXXXX)
+          bin=/usr/lib/postgresql/18/bin
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if test -f "$root/data/postmaster.pid"; then
+              if ! "$bin/pg_ctl" -D "$root/data" -m fast -w stop; then
+                tail -100 "$root/postgres.log" || true
+                exit 1
+              fi
+            fi
+            if test "$status" != 0 && test -f "$root/postgres.log"; then tail -100 "$root/postgres.log"; fi
+            case "$root" in /tmp/gb-long-pg-*) rm -rf -- "$root" ;; *) status=1 ;; esac
+            exit "$status"
+          }
+          trap cleanup EXIT
+          umask 077
+          printf '%s\n' "$GB_PG_FIXTURE_PASSWORD" > "$root/password"
+          mkdir "$root/socket"
+          "$bin/initdb" -D "$root/data" -U gb_admin -A scram-sha-256 --pwfile="$root/password" --encoding=UTF8 --locale=C
+          rm -f "$root/password"
+          "$bin/pg_ctl" -D "$root/data" -l "$root/postgres.log" -o "-h 127.0.0.1 -p 5433 -k $root/socket" -w start
+          export GB_PG_LOCAL_DATA_DIR="$root/data"
+          export GB_PG_LOCAL_SYSTEM_ID=$("$bin/pg_controldata" "$root/data" | awk -F: '$1=="Database system identifier" {gsub(/^[ \t]+/,"",$2); print $2}')
+          test -n "$GB_PG_LOCAL_SYSTEM_ID"
+          export GB_HOME="$root/fixture-home"
+          mkdir -m 700 "$GB_HOME"
+          python backend/pg_long_worker_capacity_benchmark.py
