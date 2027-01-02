@@ -159,7 +159,8 @@ class KotakClaimedTransportTests(unittest.TestCase):
         def database(actor):
             self.assertEqual(actor,owner)
             yield "db"
-        cert=Mock(return_value=dict(claim_id=claim,operator_approved=True,broker_whitelist_verified=False))
+        cert=Mock(return_value=dict(claim_id=claim,operator_approved=True,broker_whitelist_verified=False,
+            authority="entry",permit_until=(now+dt.timedelta(minutes=5)).isoformat()))
         auth=SimpleNamespace(paper_worker_workspace=database,broker_key="fixture",
             kotak_live_execution_enabled=False,certify_kotak_live_attempt=cert)
 
@@ -229,6 +230,18 @@ class KotakClaimedTransportTests(unittest.TestCase):
             wire.assert_not_called()
             evidence["oldest_broker_observed_at"]=oldest
 
+            # Certificate passes, but its actual deadline must cover the
+            # last-byte handoff after the final database/evidence checks.
+            cert.return_value["permit_until"]=(now+dt.timedelta(seconds=8)).isoformat()
+            evidence["oldest_broker_observed_at"]=now.isoformat()
+            evidence["preflight"]["broker_observed_at"]=now.isoformat()
+            cert.side_effect=delayed_final_binding
+            with self.assertRaisesRegex(workspace.NeoError,"native_mutation_not_authorized"):send()
+            wire.assert_not_called()
+            cert.side_effect=None
+            slow_final_binding[0]=False
+            current[0]=now
+            cert.return_value["permit_until"]=(now+dt.timedelta(minutes=5)).isoformat()
             risk["digest"]="changed"
             with self.assertRaisesRegex(Denied,"kotak_execution_risk_changed"):send()
             wire.assert_not_called()
@@ -260,7 +273,8 @@ class KotakCancellationRecoveryTests(unittest.TestCase):
         self.session=Mock(trust_env=False,proxies={})
         self.lease=ExecutorSession("https://cis.kotaksecurities.com",MappingProxyType({"Auth":"fixture","Sid":"fixture"}),
             self.session,IPv4Address("8.8.8.8"),self.now.date(),b"fixture",b"fixture")
-        self.cert=Mock(return_value=dict(claim_id=self.claim,broker_whitelist_verified=False,operator_approved=True))
+        self.cert=Mock(return_value=dict(claim_id=self.claim,broker_whitelist_verified=False,operator_approved=True,
+            authority="recovery",permit_until=(self.now+__import__("datetime").timedelta(minutes=5)).isoformat()))
         self.auth=SimpleNamespace(paper_worker_workspace=self.database,broker_key="fixture",
             kotak_live_execution_enabled=True,certify_kotak_live_attempt=self.cert,
             kotak_sessions=SimpleNamespace(borrow_verified_worker=Mock(return_value=self.lease),
@@ -315,6 +329,10 @@ class KotakCancellationRecoveryTests(unittest.TestCase):
             self.assertTrue(wire.call_args.args[2].endswith("/quick/order/cancel"))
             self.assertEqual(self.cert.call_args.kwargs["action"],"cancel")
             wire.reset_mock()
+            self.cert.return_value["permit_until"]=(self.now+__import__("datetime").timedelta(seconds=5)).isoformat()
+            with self.assertRaisesRegex(kotak.NeoError,"native_mutation_not_authorized"):cancel()
+            wire.assert_not_called()
+            self.cert.return_value["permit_until"]=(self.now+__import__("datetime").timedelta(minutes=5)).isoformat()
             self.observed["version"]+=1
             with self.assertRaisesRegex(Denied,"kotak_cancel_binding_unverified"):cancel()
             wire.assert_not_called()

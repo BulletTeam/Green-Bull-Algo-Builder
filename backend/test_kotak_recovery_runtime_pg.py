@@ -46,13 +46,13 @@ def _denied(fn,code):
 def exercise_kotak_recovery_runtime(pools):
     w=pools["workspace"]
     owner,data,account,run,strategy,entry,leg=(uuid4() for _ in range(7))
-    day="2026-09-17"
-    expiry="2026-09-24"
-    now=[dt.datetime(2026,9,17,4,30,tzinfo=dt.timezone.utc)]  # fixture 10:00 IST
+    day="2026-12-16"
+    expiry="2026-12-24"
+    now=[dt.datetime(2026,12,16,4,30,tzinfo=dt.timezone.utc)]  # fixture 10:00 IST
     clock=lambda:now[0]
     IST=kotak_runtime.IST
     initial=now[0];until=initial+dt.timedelta(minutes=15)
-    cutoff=dt.datetime(2026,9,17,10,15,tzinfo=dt.timezone.utc)  # 15:45 IST
+    cutoff=dt.datetime(2026,12,16,10,15,tzinfo=dt.timezone.utc)  # 15:45 IST
     consumer,ucc="CIRECOVERYTOKEN","CIRECOVERYUCC"
     key=b"\x93"*32
     envelope=encrypt_token(key,owner,account,"kotak",consumer)
@@ -68,7 +68,7 @@ def exercise_kotak_recovery_runtime(pools):
     # This synthetic exact provenance is NOT a real exchange certification.
     url="https://www.nseindia.com/market-data/holiday-calendar"
     calendar_row=reference_plans.session_row("NSE_FNO",day,"open",url,[("09:15","15:45",url)])
-    calendar_row["source_review"]=dict(fetched_at="2026-09-16T05:00:00+00:00",valid_from=day,valid_through=day)
+    calendar_row["source_review"]=dict(fetched_at="2026-12-15T05:00:00+00:00",valid_from=day,valid_through=day)
     plan=dict(version=1,kind="calendar",source="official_exchange_circular",scope=dict(first=day,last=day),observations=[calendar_row])
     assert reference_store.apply_reference(pools["ingest"],plan,reference_plans.report(plan)["sha256"])["state"]=="imported"
     symbol="NIFTYCIRECOVERYCE";native_symbol="CIRECOVERYCE"
@@ -331,7 +331,7 @@ def exercise_kotak_recovery_runtime(pools):
         _denied(lambda:rt.recovery_terms(owner,account,run,closing_candidate(100)),"kotak_recovery_not_confirmed_residual")
         # Nonexpiring exact reviewed session and explicit broker cutoff allow
         # recovery-only after 15:30. The entry window still cannot be reopened.
-        now[0]=dt.datetime(2026,9,17,10,1,tzinfo=dt.timezone.utc)
+        now[0]=dt.datetime(2026,12,16,10,1,tzinfo=dt.timezone.utc)
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
         exit2,residual_terms,residual_report,residual_claim=reserve_exit(50,2,"GB0123456789ABCDEF13")
         residual_oid=submit(exit2,residual_terms,residual_report,residual_claim)

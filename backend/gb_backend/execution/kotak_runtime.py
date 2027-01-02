@@ -427,7 +427,12 @@ class KotakExecutorRuntime:
                     or (approved["side"]=="sell" and limit<bound)):return None
         except (ArithmeticError,KeyError,TypeError,ValueError):
             return None
-        return dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True)
+        proof=dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True)
+        if self._recovery_build is not None:
+            grant,_,_=self._pair()
+            if self.clock()>=grant.entry_until:return None
+            proof.update(authority="entry",permit_until=grant.entry_until.isoformat())
+        return proof
 
     def _certify_recovery(self,owner,account,run_id,attempt_id,claim_id,action,terms,native,evidence,egress,now):
         from decimal import Decimal
@@ -441,6 +446,7 @@ class KotakExecutorRuntime:
                 or egress.get("session_opened_by_this_executor") is not True):
             return None
         with self.auth.paper_worker_workspace(owner) as c:
+            grant,_,_=self._pair(c,owner)
             self.check_bound_grant(c,owner,run_id,recovery_action=True)
             if (self._session is None or sha256(_saved_execution_identity(c,owner,account)[1]).digest()!=self._credential_digest):
                 return None
@@ -475,7 +481,8 @@ class KotakExecutorRuntime:
             mapping=self._mapping.get((terms["exchange"],terms["symbol"]))
             if (mapping is None or any(native.get(k)!=mapping.get(k) for k in ("provider","instrument_key","trading_symbol"))):
                 return None
-        return dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True)
+        return dict(claim_id=claim_id,broker_whitelist_verified=True,operator_approved=True,
+                    authority="recovery",permit_until=grant.recover_until.isoformat())
 
     def permit_recovery_claim(self,c,owner,run_id,attempt_id,report,now):
         from decimal import Decimal

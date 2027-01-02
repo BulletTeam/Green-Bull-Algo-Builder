@@ -248,6 +248,23 @@ class KotakMixin:
             shared.KOTAK_FETCH_LOCK.release()
 
 
+def _final_kotak_permit(proof,now,authority):
+    """Deadline must still cover the final handoff after every DB recheck.
+
+    The same five-second budget as current broker evidence is a conservative
+    pre-send reserve, never an extension of entry or recovery authority.
+    """
+    from datetime import datetime,timedelta
+    try:
+        if (not isinstance(proof,dict) or proof.get("authority")!=authority
+                or not isinstance(now,datetime) or now.utcoffset() is None):
+            return False
+        deadline=datetime.fromisoformat(proof["permit_until"])
+        return deadline.utcoffset() is not None and now+timedelta(seconds=5)<deadline
+    except (TypeError,ValueError,KeyError,OverflowError):
+        return False
+
+
 def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report,claim_id,*,
                                session,lease,registered_ip,clock):
     """Host-only transport for a newly claimed, separately certified Kotak order.
@@ -364,7 +381,8 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
             evidence=deepcopy(report),egress=dict(egress),now=clock())
         if (not isinstance(certified,dict) or certified.get("broker_whitelist_verified") is not True
                 or certified.get("operator_approved") is not True or certified.get("claim_id")!=claim_id
-                or not fresh(clock()) or binding()!=(ucc,envelope,canonical) or not fresh(clock())):
+                or not fresh(clock()) or binding()!=(ucc,envelope,canonical) or not fresh(clock())
+                or not _final_kotak_permit(certified,clock(),"recovery" if report.get("recovery_only") is True else "entry")):
             return False
         used=True
         return True
@@ -470,7 +488,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
             evidence={"cancel_claim":deepcopy(original[3])},egress=dict(egress),now=clock())
         if (not isinstance(proof,dict) or proof.get("broker_whitelist_verified") is not True
                 or proof.get("operator_approved") is not True or proof.get("claim_id")!=claim_id
-                or binding()!=original):
+                or binding()!=original or not _final_kotak_permit(proof,clock(),"recovery")):
             return False
         used=True
         return True

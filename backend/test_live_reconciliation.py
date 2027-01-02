@@ -620,7 +620,8 @@ class SavedExecutionAdapterTests(unittest.TestCase):
         self.auth.broker_key="fixture"
         self.auth.kotak_live_execution_enabled=True
         self.auth.certify_kotak_live_attempt=Mock(side_effect=lambda **kw:dict(
-            broker_whitelist_verified=True,operator_approved=True,claim_id=kw["claim_id"]))
+            broker_whitelist_verified=True,operator_approved=True,claim_id=kw["claim_id"],authority="entry",
+            permit_until=(self.now+__import__("datetime").timedelta(minutes=5)).isoformat()))
         saved=dict(run_id=self.run,account_id=self.account,terms=terms,contract=identity,event_index=0)
         risk=dict(digest="fixture-digest",policy=dict(emergency_latched=False))
         preflight=dict(run_id=str(self.run),account_id=str(self.account),
