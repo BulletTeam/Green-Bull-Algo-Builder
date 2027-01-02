@@ -103,6 +103,8 @@ def exercise_kotak_recovery(pools):
             verify_active_execution=synthetic_certificate)
         assert registered["live_orders_enabled"] is False
         assert registered["execution_eligible"] is False
+        from test_kotak_recovery_grant_pg import exercise_grant_before_attempt
+        grant,grant_hashes=exercise_grant_before_attempt(w,c,owner,stranger,account,run,run_args,now)
         stages = [stage_live_order_attempt(c, owner, run, attempts[0], legs[0], 0, terms[0], catalog)]
         assert stages[0]["account_id"] == account
         _deny(lambda: claim_dispatch(c, owner, attempts[0], uuid4(), now), "quantity_limit_exceeded")
@@ -284,6 +286,8 @@ def exercise_kotak_recovery(pools):
     print("KOTAK PG FAKE-WIRE PASS: owner/account claim scope, risk rejection, timeout and lost process, "
           "no duplicate POST, impossible fill chronology/exchange identity fenced, read-only reconciliation, "
           "two exact confirmed legs, RLS, live gates closed", flush=True)
+    from test_kotak_recovery_grant_pg import exercise_grant_after_exposure
+    exercise_grant_after_exposure(w,owner,stranger,run,grant,grant_hashes,now)
     exercise_inactive_native_observations(pools, owner, stranger)
 
 
