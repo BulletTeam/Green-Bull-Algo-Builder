@@ -26,8 +26,8 @@ def fork_lineage():
         "market":[
             migration("market_013","market_011","013_live_market_coverage.py",
                       "a84889030e3c3ba94ee251f798203ab54b7c6ab14de464e52d8c601030d61cf6"),
-            migration("market_014","market_013","014_packed_option_archive.py",
-                      "45d397ad33d49ef699d65ac8aba8a3f8b74e708f9a85b2d040a998a0123fe"),
+            # Actual packed migration source summary is known, but the
+            # transmitted SHA was truncated; never pad a real-source digest.
             migration("market_015_official_fo_eod","market_014","015_official_fo_eod.py",
                       "c600646c6ec59a849d012efb4a67daf7920048348924b4e29674ef443736dfbc"),
         ],
@@ -65,7 +65,9 @@ class CompatibilityTests(TestCase):
         self.assertIn("core_105",core["different"])
         self.assertIn("core_113_upstox_live_witness",core["unknown"])
         self.assertIn("market_013",market["same"])
-        self.assertIn("market_014",market["different"])
+        self.assertIn("market_014",market["missing"])
+        synthetic=[migration("market_014","market_013","014_packed_option_archive.py","2"*64)]
+        self.assertIn("market_014",preflight.compare_lineage("market",synthetic)["different"])
         self.assertIn("market_015_official_fo_eod",market["unknown"])
         # Missing evidence cannot be treated as a matching ancestor chain.
         self.assertEqual(preflight.compare_lineage("market",[rows["market"][0]])["state"],"incomplete")
