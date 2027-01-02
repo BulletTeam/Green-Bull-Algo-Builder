@@ -2064,12 +2064,20 @@ def main():
         # Capture only disposable fixture catalog definitions, not stored data.
         # Report the precise object difference if logical restore is unequal.
         source_sections={}
+        from gb_backend.database import private_upstox_active_preflight as active_preflight
+        from test_private_upstox_active_preflight import fixture_archive_rows,assert_restored_catalogue
+        source_active_catalogue={};restored_active_catalogue={}
+        source_active_rows=None
         generation_query="""SELECT domain,scope,day,generation
             FROM gb_market.backtest_source_generations ORDER BY domain,scope,day"""
         source_generations=None
         for target,dbname in DATABASES.items():
             with psycopg.connect(dbname=dbname,**args) as source:
+                source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 source_sections[target]=pg_backup.schema_sections(source,target)
+                source_active_catalogue[target]=active_preflight.inspect_catalogue(source,target)
+                if target=="core":
+                    source_active_rows=fixture_archive_rows(source,archive_owner)
                 if target=="market":
                     source_generations=source.execute(generation_query).fetchall()
         assert source_generations
@@ -2084,6 +2092,10 @@ def main():
                         print("RESTORE SCHEMA DIFF",target,section,
                               "source only",sorted(before-after)[:5],
                               "restored only",sorted(after-before)[:5],flush=True)
+            if database.startswith("gb_rehearsal_"):
+                restored_active_catalogue[target]=active_preflight.inspect_catalogue(conn,target)
+                if target=="core":
+                    assert fixture_archive_rows(conn,archive_owner)==source_active_rows
             if target=="market" and database.startswith("gb_rehearsal_"):
                 assert conn.execute(generation_query).fetchall()==source_generations
             if target=="core" and database.startswith("gb_rehearsal_"):
@@ -2096,6 +2108,8 @@ def main():
         with patch.object(pg_backup,"inspect_schema",side_effect=inspect_restore):
             restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
         assert restored["restore_rehearsal"]=="passed" and not restored["restored_to_production"]
+        assert_restored_catalogue(source_active_catalogue,restored_active_catalogue)
+        print("ACTIVE ARCHIVE DEPLOYMENT PREFLIGHT PASS: read-only exact catalogues, populated old/new rows preserved in restore; fork/artifact blockers remain fail-closed",flush=True)
         with psycopg.connect(dbname="postgres",**args) as c:
             assert not c.execute("SELECT 1 FROM pg_database WHERE datname LIKE 'gb_rehearsal_%'").fetchone()
         # The same authorized services remain connected to original databases.
