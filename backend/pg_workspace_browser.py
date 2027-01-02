@@ -792,21 +792,27 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#builderInstrument").select_option("BN")
         quick_backtest=p.locator("#quantBuilderBacktest")
         expect(quick_backtest).to_be_visible()
+        # An incomplete number must not silently save its last valid setting.
+        numeric=p.locator('#t-build input[data-gb-draft-number="true"]:visible').first
+        prior=numeric.input_value()
+        numeric.fill("")
         quick_backtest.click()
-        expect(p.locator("#status")).to_contain_text("ড্রাফটটা সেভ করো")
+        expect(p.locator("#status")).to_contain_text("Finish the invalid numeric input")
         expect(p.locator("#builderSavedActions details")).to_have_count(0)
+        numeric.fill(prior)
         # The current shared Builder exposes an explicit hedge action and numbered copy controls.
         p.locator("#t-build").get_by_role("button",name="Add hedge leg (multi-leg draft)",exact=True).click()
         expect(p.locator("#t-build").get_by_role("button",name="Copy leg 2",exact=True)).to_be_visible()
-        with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/save") as save_strategy:
-            p.get_by_role("button",name="Save to Secure Library",exact=True).click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/save") as save_strategy, \
+             p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
+            quick_backtest.click()
         assert save_strategy.value.ok,save_strategy.value.text()
         saved_strategy=save_strategy.value.json()
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
-        expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
-        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
-            quick_backtest.click()
+        label=label+" Copy 1"
+        assert saved_strategy["name"]==label
+        expect(p.locator("#status")).to_contain_text("Private Backtest copy saved")
         assert quick_coverage.value.ok,quick_coverage.value.text()
         assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
         assert quick_coverage.value.request.post_data_json=={

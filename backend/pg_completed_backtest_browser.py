@@ -331,7 +331,31 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             assert saved.value.ok, saved.value.text()
             identity = saved.value.json()
             settings = saved.value.request.post_data_json["settings"]
-            if quant:
+            original=None
+            if quant and not basket:
+                # Edit an existing saved revision without manually saving.
+                # One Backtest click must make a separate private revision,
+                # never change the original, and open this exact copy's form.
+                original,original_settings=identity,settings
+                control(case,"Case নাম","Edited Backtest copy")
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/save")) as copied:
+                    page.locator("#quantBuilderBacktest").click()
+                assert copied.value.ok,copied.value.text()
+                identity=copied.value.json()
+                settings=copied.value.request.post_data_json["settings"]
+                assert identity["strategy_id"]!=original["strategy_id"]
+                assert identity["snapshot_hash"]!=original["snapshot_hash"] and not identity["is_public"]
+                assert settings["cases"][0]["name"]=="Edited Backtest copy"
+                assert identity["name"]==label+" Copy 1"
+                label=identity["name"]
+                principal=copied.value.request.header_value("x-gb-principal")
+                old=page.request.post(origin+"/api/workspace/strategies/export",
+                    headers={"Origin":origin,"X-GB-Principal":principal},data={"strategy_id":original["strategy_id"]})
+                assert old.ok,old.text()
+                assert old.json()["snapshot_hash"]==original["snapshot_hash"]
+                assert old.json()["settings"]==original_settings and old.json()["is_public"] is False
+                expect(page.locator("#status")).to_contain_text("Private Backtest copy saved")
+            elif quant:
                 page.locator("#quantBuilderBacktest").click()
             else:
                 page.get_by_text("Backtest saved revision", exact=True).click()
@@ -385,6 +409,14 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                 check_session_chart(chart,0,0)
                 for i,j in ((0,1),(1,0),(1,1)):
                     charts[(i,j)]=open_basket_chart(page,page,run_id,i,j)
+            if original is not None:
+                # Fixture-only cleanup of the original after its exact
+                # unchanged revision and the copied report were proven.
+                archived=page.request.post(origin+"/api/workspace/strategies/archive",
+                    headers={"Origin":origin,"X-GB-Principal":principal},data={
+                    "strategy_id":original["strategy_id"],"visibility_revision":original["visibility_revision"]})
+                assert archived.ok,archived.text()
+                print("BUILDER DRAFT BACKTEST COPY PG PASS: exact original unchanged, private new revision, real shared report and chart",flush=True)
 
         # A new, empty context signs in normally. A disappeared archive must
         # not prevent the retained report and exact historical chart opening.

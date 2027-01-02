@@ -46,43 +46,74 @@ async function warm(){quantWarm.start({uid,role,watch:{state:'unavailable'}});aw
         out=subprocess.run(["node"],input=fixture+doc[start:end]+checks,text=True,capture_output=True,timeout=15)
         self.assertEqual(out.returncode,0,out.stderr)
 
-    def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
+    def test_classic_builder_backtest_saves_exact_private_copy_before_opening_saved_form(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('id="quantBuilderBacktest">▶ Backtest',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
         self.assertIn('managedViewer=null;++scopeRevision',doc)
-        start=doc.index("quickBacktest.onclick=()=>{")
+        start=doc.index("function nextBacktestCopyName(")
         end=doc.index("let resultRevision",start)
         handler=doc[start:end]
         busy_start=doc.index("function setBuilderBusy(next){")
         busy_end=doc.index("const INAME=",busy_start)
         busy_state=doc[busy_start:busy_end]
-        self.assertNotIn("api(",handler)
+        guard_start=doc.index("function builderDraftFieldsValid(){")
+        guard_end=doc.index("async function sendToSecureLibrary()",guard_start)
+        guard=doc[guard_start:guard_end]
+        self.assertIn("'/api/workspace/strategies/save'",handler)
+        self.assertNotIn("'/api/workspace/backtest/saved'",handler)
+        self.assertNotIn("/trading/",handler)
         if shutil.which("node"):
             fixture="""
 const assert=require('node:assert/strict');
-const managedBuilder=true, quickBacktest={disabled:false}, editor={hidden:false};
-const label={focus(){focused++}}, actions={querySelector:()=>panel};
-const user={uid:'owner-a'}, builderScope='owner-a';
-let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
-const document={querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
+const managedBuilder=true,quickBacktest={disabled:false},editor={hidden:false};
+const label={value:'Example',focus(){focused++}},instrument={value:'N50'},names={N50:'Nifty 50'};
+const library={value:''},copyLegs={disabled:true},actions={querySelector:()=>mounted?panel:null};
+const user={uid:'owner-a'};let builderScope='owner-a',scopeRevision=0,epoch=0;
+let S={general:{lots:1},ind:{},cases:[{on:true,entry:[],exit:[]}]};
+let focused=0,scrolled=0,busy=false,dirty=true,savedRevision=null,gbChatPage='quant-builder',notice='';
+let invalid=false,mounted=false,records=[{strategy_id:'original-id',name:'Example'},{strategy_id:'old-copy-id',name:'Example Copy 1'}];
+let calls=[],truncated=false,onSave=null,saveError=false;
+const invalidField={focus(){focused++}};
+const document={querySelector:()=>invalid?invalidField:null,querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
 const toastMsg=x=>notice=x;
+const GB_DRAFT_RUN_INVALID='Finish the invalid numeric input before running a backtest.';
+const conditionGroupSummary=()=>({});
 const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
+const check=async()=>{};
+const refreshLibrary=async()=>({items:records,truncated});
+const showSavedActions=r=>{savedRevision=r;mounted=true;panel.open=false;};
+const api=async(path,body)=>{
+ calls.push({path,body});if(onSave)onSave();if(saveError)throw Error('Unconfirmed connection');
+ const saved={strategy_id:'new-'+calls.length,snapshot_hash:'a'.repeat(64),instrument:body.instrument,name:body.name,is_public:false};
+ records=[...records,saved];return saved;
+};
 """
             checks="""
-quickBacktest.onclick();
-assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/সেভ/);
-dirty=false;savedRevision={strategy_id:'saved-id'};
-setBuilderBusy(true);
-assert.equal(quickBacktest.disabled,true);
-quickBacktest.onclick();assert.equal(panel.open,false);
-setBuilderBusy(false);
-assert.equal(quickBacktest.disabled,false);
-quickBacktest.onclick();
-assert.equal(panel.open,true);assert.equal(scrolled,1);
-gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
+(async()=>{
+ invalid=true;await quickBacktest.onclick();
+ assert.equal(calls.length,0);assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/numeric/);
+ invalid=false;truncated=true;await quickBacktest.onclick();assert.equal(calls.length,0);assert.match(notice,/incomplete/);
+ truncated=false;setBuilderBusy(true);assert.equal(quickBacktest.disabled,true);await quickBacktest.onclick();assert.equal(calls.length,0);
+ setBuilderBusy(false);assert.equal(quickBacktest.disabled,false);
+ await quickBacktest.onclick();
+ assert.equal(calls.length,1);assert.equal(calls[0].path,'/api/workspace/strategies/save');
+ assert.deepEqual(calls[0].body,{name:'Example Copy 2',instrument:'N50',settings:S,principal_uid:'owner-a'});
+ assert.notEqual(calls[0].body.settings,S);assert.equal(savedRevision.strategy_id,'new-1');
+ assert.equal(label.value,'Example');assert.equal(dirty,false);assert.equal(panel.open,true);assert.equal(scrolled,1);
+ await quickBacktest.onclick();assert.equal(calls.length,1);assert.equal(scrolled,2);
+ invalid=true;await quickBacktest.onclick();assert.equal(scrolled,2);assert.equal(calls.length,1);invalid=false;
+ gbChatPage='res';await quickBacktest.onclick();assert.equal(scrolled,2);
+ gbChatPage='quant-builder';dirty=true;savedRevision=null;mounted=false;panel.open=false;
+ onSave=()=>{S.general.lots=2;};await quickBacktest.onclick();
+ assert.equal(calls.length,2);assert.equal(calls[1].body.settings.general.lots,1);assert.equal(S.general.lots,2);
+ assert.equal(panel.open,false);assert.equal(savedRevision,null);onSave=null;
+ saveError=true;await quickBacktest.onclick();await quickBacktest.onclick();
+ assert.equal(calls.length,3);assert.match(notice,/not confirmed/);assert.equal(panel.open,false);assert.equal(busy,false);
+ assert.equal(Array.from(nextBacktestCopyName('😀'.repeat(100),[])).length,100);
+})().catch(e=>{console.error(e);process.exitCode=1;});
 """
-            checked=subprocess.run(["node"],input=fixture+busy_state+handler+checks,text=True,capture_output=True,timeout=15)
+            checked=subprocess.run(["node"],input=fixture+busy_state+guard+handler+checks,text=True,capture_output=True,timeout=15)
             self.assertEqual(checked.returncode,0,checked.stderr)
 
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
