@@ -10,12 +10,13 @@ from unittest.mock import patch
 from multiprocessing.reduction import DupFd
 import multiprocessing
 import os
-import sys
 import time
 
 from sqlalchemy import text
 from desk_auth import Denied
 from gb_backend.strategy import long_backtest_worker as worker
+from gb_backend.strategy import long_backtest_worker_runtime as runtime
+from gb_backend.strategy import long_backtest_dispatcher as dispatcher
 from gb_backend.strategy import pg_backtest_long_jobs as jobs
 from gb_backend.strategy import pg_backtest_result_views as views
 from gb_backend.strategy import pg_strategy_library as library
@@ -28,15 +29,13 @@ def _disposable():
         raise RuntimeError("disposable CI cluster required")
 
 
-def _fixture_child(handle,supervisor_pid,lease,port,workspace_password,reader_password,mode,out):
-    # Only this test child receives the two freshly provisioned disposable
-    # role credentials (no admin, identity, account, provider or vault).
+def _fixture_child(handle,supervisor_pid,lease,bootstrap,mode,out):
+    # Test-only execution after the unproven capacity boundary. The spawned
+    # process receives only the nonsecret preclaim descriptor in a reduced
+    # environment, and opens actual scoped pools from the dedicated envelope.
     _disposable()
-    from pg_runtime import RuntimePool
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
-    import algo_builder as engine
-    workspace=RuntimePool("workspace",workspace_password,port=port,pool_size=1)
-    reader=RuntimePool("reader",reader_password,port=port,pool_size=1)
+    deps=runtime.make_historical_dependencies(bootstrap)
+    workspace,reader,engine=deps.workspace,deps.reader,deps.engine
     fd=handle.detach()
     try:
         context=worker.WorkerContext(os.getpid(),supervisor_pid,fd)
@@ -47,8 +46,6 @@ def _fixture_child(handle,supervisor_pid,lease,port,workspace_password,reader_pa
         with reader.transaction() as c:
             assert c.execute(text("SELECT current_database()")).scalar_one()=="gb_market"
             assert c.execute(text("SHOW transaction_read_only")).scalar_one()=="on"
-        deps=worker.HistoricalDependencies(workspace,reader,engine,lambda:None)
-        engine.BASE_TF=1
         with patch.object(engine,"backtest",wraps=engine.backtest) as evaluate:
             try:
                 job,saved=worker._saved(workspace,lease)
@@ -69,8 +66,7 @@ def _fixture_child(handle,supervisor_pid,lease,port,workspace_password,reader_pa
                 out.send((os.getpid(),evaluate.call_count,"succeeded",None))
     finally:
         out.close()
-        reader.dispose()
-        workspace.dispose()
+        deps.close()
         os.close(fd)
 
 
@@ -128,8 +124,9 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
                     assert fd is not None
                     receive,send=context.Pipe(duplex=False)
                     proc=context.Process(target=_fixture_child,args=(DupFd(fd),os.getpid(),lease,
-                        port,workspace_password,reader_password,mode,send))
-                    proc.start()
+                        bootstrap,mode,send))
+                    with patch.dict(os.environ,env,clear=True):
+                        proc.start()
                     send.close()
                     try:
                         assert receive.poll(60),"fixture child did not reply"
@@ -142,6 +139,35 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
                         receive.close()
                     assert outcome[0]!=os.getpid()
                     return outcome[1:]
+            # Dedicated encrypted historical envelope using ONLY disposable
+            # role credentials; exact runtime DB checkout in reduced env.
+            vault=Path(tmp)/"historical"
+            runtime.provision_envelope(vault,port,workspace_password,reader_password)
+            env={runtime.ENABLED:"1",runtime.DIRECTORY:str(vault),
+                 runtime.PORT:str(port),"GITHUB_ACTIONS":os.environ["GITHUB_ACTIONS"],
+                 "GB_PG_DISPOSABLE":os.environ["GB_PG_DISPOSABLE"]}
+            engine_sha=worker.source_pipeline._engine_sha(runtime._engine())
+            # Identity scan is bounded and only actual active owner UUIDs.
+            with pools["identity"].transaction() as c:
+                active=tuple(c.execute(text("SELECT uid FROM gb_identity.users WHERE active ORDER BY uid")).scalars())
+            page=[]
+            after=None
+            while True:
+                members,after=dispatcher.active_owner_page(pools["identity"],after,1)
+                page.extend(members)
+                if after is None:break
+            assert tuple(page)==active and owner in page
+            with patch.dict(os.environ,env,clear=True):
+                bootstrap=runtime.preflight(engine_sha)
+                assert runtime.still_enabled(bootstrap)
+                deps=runtime.make_historical_dependencies(bootstrap)
+                try:
+                    with deps.workspace.workspace(owner) as c:
+                        assert c.execute(text("SELECT current_user")).scalar_one()=="gb_workspace_login"
+                    with deps.reader.transaction() as c:
+                        assert c.execute(text("SELECT current_user")).scalar_one()=="gb_reader_login"
+                        assert c.execute(text("SHOW transaction_read_only")).scalar_one()=="on"
+                finally:deps.close()
             # Real cold prepare and durable parent, exactly one evaluation.
             first=uuid4()
             assert submit(first)["source"] is None
@@ -166,8 +192,11 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
             # never manipulate stored expiry or simulate a lease transition.
             call(jobs.renew,retry,old.epoch,old.token,1)
             time.sleep(1.2)
-            assert call(jobs.interrupt_expired,retry)=="interrupted"
-            assert call(jobs.requeue,retry,pending["source_hash"])=="queued"
+            with patch.dict(os.environ,env,clear=True):
+                recovered,cursor=dispatcher._recover_expired_page(w,owner,policy,bootstrap)
+                assert recovered==1 and cursor is None
+            restarted=inspect(retry)
+            assert restarted["state"]=="queued" and restarted["source_hash"]==pending["source_hash"]
             fresh=claim(retry,60)
             assert fresh.epoch==old.epoch+1 and fresh.token!=old.token
             assert child(fresh,"restart")== (1,"succeeded",None)
@@ -177,6 +206,22 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
             # Cancel after claim, child cannot evaluate or publish.
             cancelled=uuid4()
             submit(cancelled)
+            # Actual DB claim mismatch rolls back state and attempt counter.
+            # Capacity gate mocked ONLY here to exercise atomic rejection
+            # without inventing a completed measurement profile.
+            from dataclasses import replace
+            wrong=replace(policy,input=replace(policy.input,max_series=999))
+            with patch.dict(os.environ,env,clear=True), \
+                    patch.object(worker.capacity,"probe_linux",return_value=None), \
+                    patch.object(worker.capacity,"admit",return_value=None), \
+                    patch.object(worker.multiprocessing,"get_context",side_effect=AssertionError("mismatched job spawned")):
+                try:
+                    worker.supervise_one(w,owner,wrong,engine_sha,None,None,
+                        local_path=tmp,core_path=tmp,slot_path=slot)
+                except ValueError as exc:assert str(exc)=="queued historical policy mismatch"
+                else:raise AssertionError("mismatched claim accepted")
+            rolled=inspect(cancelled)
+            assert rolled["state"]=="queued" and rolled["lease_epoch"]==0 and rolled["source_hash"] is None
             lease=claim(cancelled,60)
             assert call(jobs.cancel,cancelled)=="cancelled"
             assert child(lease,"run")== (0,"Denied","long_backtest_lease_unavailable")
@@ -188,3 +233,4 @@ def exercise_long_worker(pools,admin,port,workspace_password,reader_password,tem
     with w.workspace(owner) as c:
         library.archive(c,owner,saved["strategy_id"],saved["visibility_revision"])
     print("LONG HISTORICAL WORKER PG PASS: spawned scoped role child, actual one-day cold source, one engine evaluation and guarded paged parent, bound restart without raw rescan, cancelled child rejected; capacity profile remains unproven",flush=True)
+    print("LONG HISTORICAL RUNTIME PG PASS: dedicated encrypted role envelope, actual checkout, bounded active owner scan, DB-clock exact-source recovery, mismatch claim rollback",flush=True)

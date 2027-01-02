@@ -89,7 +89,7 @@ def _scope(report, max_charts, max_legs_per_trade):
 
 def stage_chart_pages(report, render_trade, stage_page, discard_staged, *,
                       max_archive_bytes, max_charts, max_legs_per_trade,
-                      max_page_bytes=MAX_PAGE_BYTES):
+                      max_page_bytes=MAX_PAGE_BYTES, max_packed_bytes=None, max_pages=None):
     """Build a complete manifest without retaining all rendered charts/pages.
 
     render_trade receives one copied trade and returns the existing local
@@ -101,23 +101,26 @@ def stage_chart_pages(report, render_trade, stage_page, discard_staged, *,
 
     Aggregate/count/leg bounds are explicit caller budgets for this isolated
     helper, not changes to the current saved Backtest route or store limits.
+    Optional packed-byte and page-count budgets are independent of raw bytes.
     One renderer's returned trade map and one encoded page are resident.
     """
     if (not all(callable(x) for x in (render_trade, stage_page, discard_staged)) or
             type(max_archive_bytes) is not int or max_archive_bytes < 2 or
             type(max_charts) is not int or max_charts < 0 or
             type(max_legs_per_trade) is not int or max_legs_per_trade <= 0 or
-            type(max_page_bytes) is not int or not 2 <= max_page_bytes <= MAX_PAGE_BYTES):
+            type(max_page_bytes) is not int or not 2 <= max_page_bytes <= MAX_PAGE_BYTES or
+            (max_packed_bytes is not None and (type(max_packed_bytes) is not int or max_packed_bytes<1)) or
+            (max_pages is not None and (type(max_pages) is not int or max_pages<1))):
         raise ValueError("invalid chart staging budgets or sink")
     trades, counts, expected_count = _scope(report, max_charts, max_legs_per_trade)
     report_sha, report_len = _report_witness(report)
     whole = sha256(b"{")
     whole_len, count = 1, 0
     entries, keys, pages = [], [], []
-    page_len = 2
+    page_len, packed_total = 2, 0
 
     def flush():
-        nonlocal entries, keys, page_len
+        nonlocal entries, keys, page_len, packed_total
         if not entries:
             return
         raw = b"{" + b",".join(entries) + b"}"
@@ -126,10 +129,15 @@ def stage_chart_pages(report, render_trade, stage_page, discard_staged, *,
         payload = zlib.compress(raw)
         if len(payload) > MAX_COMPRESSED_PAGE_BYTES:
             raise ValueError("compressed chart page exceeds staging budget")
+        if max_pages is not None and len(pages)>=max_pages:
+            raise ValueError("chart page count exceeds staging budget")
+        if max_packed_bytes is not None and packed_total+len(payload)>max_packed_bytes:
+            raise ValueError("packed chart archive exceeds staging budget")
         desc = ChartPage(len(pages), tuple(keys), len(raw), len(payload),
                          sha256(raw).hexdigest(), sha256(payload).hexdigest())
         stage_page(desc, payload)
         pages.append(desc)
+        packed_total += len(payload)
         entries, keys, page_len = [], [], 2
 
     try:
@@ -234,6 +242,25 @@ def _validate_manifest(manifest):
             manifest.chart_map_bytes != (total - len(manifest.pages) + 1 if manifest.pages else 2) or
             (not manifest.pages and manifest.chart_map_sha256 != sha256(b"{}").hexdigest())):
         raise ValueError("invalid staged chart manifest totals")
+
+
+def validate_chart_archive_budget(manifest, *, max_archive_bytes, max_packed_bytes=None, max_pages=None):
+    """Independent check against the frozen manifest before fetching pages.
+
+    Page decoding additionally verifies actual compressed lengths/checksums.
+    A manifest cannot substitute a packed total for raw canonical map size.
+    """
+    _validate_manifest(manifest)
+    if (type(max_archive_bytes) is not int or max_archive_bytes<2 or
+            (max_packed_bytes is not None and (type(max_packed_bytes) is not int or max_packed_bytes<1)) or
+            (max_pages is not None and (type(max_pages) is not int or max_pages<1))):
+        raise ValueError("invalid chart archive verification budgets")
+    if manifest.chart_map_bytes>max_archive_bytes:
+        raise ValueError("frozen raw chart archive exceeds budget")
+    if max_packed_bytes is not None and sum(page.compressed_bytes for page in manifest.pages)>max_packed_bytes:
+        raise ValueError("frozen packed chart archive exceeds budget")
+    if max_pages is not None and len(manifest.pages)>max_pages:
+        raise ValueError("frozen chart page count exceeds budget")
 
 
 def read_staged_chart(manifest, report_sha256, trade_index, leg_index, fetch_page):
