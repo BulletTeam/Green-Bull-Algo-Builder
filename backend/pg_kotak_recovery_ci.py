@@ -39,7 +39,7 @@ class _FixtureProcessLost(BaseException):
     """Model process loss after wire call, before the durable outcome write."""
 
 
-def exercise_kotak_recovery(pools):
+def exercise_kotak_recovery(pools,race_pool):
     """Run real reservations, claims, RLS and reconciliation with fake transport.
 
     The active-run certificate callback below is deliberately a scoped test
@@ -278,7 +278,7 @@ def exercise_kotak_recovery(pools):
         assert c.execute(text("""SELECT count(*) FROM gb_private.order_execution_events
             WHERE owner_id=:u"""), dict(u=owner)).scalar_one() == 0  # Never project into Paper.
     from test_kotak_unsubmitted_pg import exercise_unsubmitted_retirement
-    exercise_unsubmitted_retirement(pools,owner,stranger,account,run,terms,catalog,now,run_args)
+    exercise_unsubmitted_retirement(pools,race_pool,owner,stranger,account,run,terms,catalog,now,run_args)
     with w.workspace(stranger) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_observations")).scalar_one() == 0
     assert not live_runtime_available(make_auth(KotakSessions()))

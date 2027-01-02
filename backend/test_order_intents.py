@@ -176,7 +176,7 @@ class LiveInitialCaseBindingTests(unittest.TestCase):
         event=dict(leg_id=self.leg,event_index=0,original=dict(side="buy",quantity=65),
                    contract=dict(self.contract,strike="24100"),terms=None,provider=None,
                    attempt_id=uuid4(),target_tag=None,target_quantity=None,
-                   version=None,observation=None,dispatch_claim=None,dispatch_outcome=None)
+                   version=None,observation=None,dispatch_claim=None,dispatch_outcome=None,local_retired_at=None)
         with patch.object(ledger,"_live_run",return_value=self.row),patch.object(ledger,"q") as q,                 patch("gb_backend.execution.order_intents.project_observed_basket",
                       return_value={"legs":[]}) as project:
             q.return_value.mappings.return_value.all.return_value=[event]

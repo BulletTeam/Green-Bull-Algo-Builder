@@ -55,7 +55,7 @@ def _race(w,owner,winner,loser,expected):
         assert future.result(timeout=5)==expected
 
 
-def exercise_unsubmitted_retirement(pools,owner,stranger,account,run,terms,catalog,now,run_args):
+def exercise_unsubmitted_retirement(pools,race_pool,owner,stranger,account,run,terms,catalog,now,run_args):
     w=pools["workspace"]
     retired,leg=uuid4(),uuid4()
     original=dict(terms[0],reference="GB0123456789ABCDEF18")
@@ -71,7 +71,7 @@ def exercise_unsubmitted_retirement(pools,owner,stranger,account,run,terms,catal
         stopped=request_active_live_stop(c,owner,run,now)
         assert stopped["stop_requested"] and not stopped["worker_acknowledged"]
         assert retire_unsubmitted_entry(c,owner,retired,now)["state"]=="local_never_dispatched"
-    _race(w,owner,retire_first,lambda c:claim_dispatch(c,owner,retired,uuid4(),now),
+    _race(race_pool,owner,retire_first,lambda c:claim_dispatch(c,owner,retired,uuid4(),now),
           "dispatch_locally_retired")
     wire=Mock(side_effect=AssertionError("no external transport permitted"))
     _denied(lambda:_dispatch_once(w.workspace,owner,retired,wire,lambda:now),"dispatch_locally_retired")
@@ -148,7 +148,7 @@ def exercise_unsubmitted_retirement(pools,owner,stranger,account,run,terms,catal
     def loser(c):
         request_active_live_stop(c,race_owner,race_run,now)
         retire_unsubmitted_entry(c,race_owner,race_attempt,now)
-    _race(w,race_owner,lambda c:claim_dispatch(c,race_owner,race_attempt,claim,now),loser,
+    _race(race_pool,race_owner,lambda c:claim_dispatch(c,race_owner,race_attempt,claim,now),loser,
           "unsubmitted_retirement_not_proven")
     with w.workspace(race_owner) as c:
         assert dispatch_state(c,race_owner,race_attempt)["state"]=="unknown"
