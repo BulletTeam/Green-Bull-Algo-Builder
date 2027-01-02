@@ -389,3 +389,90 @@ def exercise_exact_spot_repair(pools):
                     {"d":result["publish_sha256"]}).scalar_one()==4
     print("EXACT CENTRAL SPOT REPAIR PG PASS: regular and split reviewed grids, only missing same-source minutes, "
           "full overlap OHLCV, legacy isolation, incomplete and revoked rollback, no unmetered transport",flush=True)
+    exercise_current_capture_closed_grid(pools)
+
+
+def exercise_current_capture_closed_grid(pools):
+    """Disposable PG: exact mapped index/future/option, split session, no overnight replay."""
+    from uuid import uuid4
+    from gap_recovery import capture_current_once
+    from gb_backend.database import reference_plans as plans,reference_store
+    ingest,reader=pools["ingest"],pools["reader"]
+    day=date(2022,2,9);label=day.isoformat()
+    spans=[("09:15","09:17"),("09:21","09:23")]
+    source="https://www.nseindia.com/market-data/holiday-calendar"
+    for segment in ("NSE_EQ","NSE_FNO"):
+        review=plans.session_row(segment,label,"open",source,[(a,b,source) for a,b in spans])
+        review["source_review"]=dict(fetched_at="2022-02-10T00:00:00+00:00",valid_from=label,valid_through=label)
+        plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+                  scope=dict(first=label,last=label),observations=[review])
+        reference_store.apply_reference(ingest,plan,plans.report(plan)["sha256"])
+    ids={kind:str(uuid4()) for kind in ("index","future","option")}
+    keys={kind:"FIXTURE-CLOSED-GRID-"+kind for kind in ids}
+    with ingest.transaction() as c:
+        for kind,iid in ids.items():
+            c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol)
+                VALUES(CAST(:id AS uuid),'NSE',:key,:key)"""),dict(id=iid,key=keys[kind]))
+            segment="NSE_EQ" if kind=="index" else "NSE_FNO"
+            c.execute(text("""INSERT INTO gb_market.minute_instrument_terms
+                (instrument_id,segment,kind,underlying_id,expiry,strike,option_type,identity_digest)
+                VALUES(CAST(:id AS uuid),:segment,:kind,CAST(:underlying AS uuid),:expiry,:strike,:side,:digest)"""),
+                dict(id=iid,segment=segment,kind=kind,underlying=None if kind=="index" else ids["index"],
+                     expiry=None if kind=="index" else day+timedelta(days=10),
+                     strike=100 if kind=="option" else None,side="CE" if kind=="option" else None,digest="a"*64))
+            c.execute(text("""INSERT INTO gb_market.minute_source_mapping
+                (instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(CAST(:id AS uuid),:segment,:day,'upstox',:key,:digest)"""),
+                dict(id=iid,segment=segment,day=day,key=keys[kind],digest="b"*64))
+            # This sampled row must never make the final grid appear complete.
+            c.execute(text("""INSERT INTO gb_market.minute_observations
+                (instrument_id,segment,trade_day,minute_start,provider,source_key,observed_at,
+                 source_digest,finality,open,high,low,close,volume,oi)
+                VALUES(CAST(:id AS uuid),:segment,:day,:slot,'upstox',:key,now(),
+                       :digest,'sampled',100,101,99,100,:volume,:oi)"""),
+                dict(id=iid,segment=segment,day=day,slot=datetime(2022,2,9,9,22,tzinfo=IST),key=keys[kind],digest="c"*64,
+                     volume=None if kind=="index" else 10,oi=None if kind=="index" else 5))
+    minutes=(555,556,561,562)
+    def stamp(minute):return datetime(2022,2,9,minute//60,minute%60,tzinfo=IST)
+    def bar(minute):return [stamp(minute).isoformat(),100,101,99,100,10,5]
+    calls=[]
+    def first(key,asked):
+        assert key in keys.values() and asked==day
+        calls.append(key)
+        # The later reviewed session has not yet opened; never store its bar.
+        return [bar(555),bar(561)]
+    cursor=None
+    for iid in sorted(ids.values()):
+        cursor,receipt=capture_current_once(ingest,"upstox",first,cursor=cursor,
+            clock=lambda:stamp(557)+timedelta(seconds=5))
+        assert cursor==iid and receipt==dict(state="captured",observed=1,stored=1),receipt
+    assert len(calls)==3
+    with reader.transaction() as c:
+        for iid in ids.values():
+            assert c.execute(text("""SELECT count(*) FROM gb_market.minute_observations
+                WHERE instrument_id=CAST(:id AS uuid) AND finality='provider_final'"""),dict(id=iid)).scalar_one()==1
+    def finish(key,asked):
+        assert key in keys.values() and asked==day
+        calls.append(key)
+        return [bar(m) for m in minutes]
+    for iid in sorted(ids.values()):
+        cursor,receipt=capture_current_once(ingest,"upstox",finish,cursor=cursor,
+            clock=lambda:stamp(563)+timedelta(seconds=5))
+        assert cursor==iid and receipt==dict(state="captured",observed=4,stored=3),receipt
+    assert len(calls)==6
+    with reader.transaction() as c:
+        for kind,iid in ids.items():
+            rows=c.execute(text("""SELECT minute_start,volume,oi FROM gb_market.minute_observations
+                WHERE instrument_id=CAST(:id AS uuid) AND provider='upstox' AND finality='provider_final'
+                ORDER BY minute_start"""),dict(id=iid)).all()
+            assert [r[0] for r in rows]==[stamp(m) for m in minutes],rows
+            assert all((r[1],r[2])==((None,None) if kind=="index" else (10,5)) for r in rows)
+    def no_repeat(key,asked):
+        calls.append(key)
+        raise AssertionError("complete reviewed day must not hit provider again")
+    for iid in sorted(ids.values()):
+        cursor,receipt=capture_current_once(ingest,"upstox",no_repeat,cursor=cursor,
+            clock=lambda:stamp(563)+timedelta(hours=3))
+        assert cursor==iid and receipt==dict(state="idle",observed=0,stored=0),receipt
+    assert len(calls)==6
+    print("CURRENT CAPTURE CLOSED GRID PG PASS: mapped spot/future/option, split scope, missing final rows, exact dedup and no overnight provider replay",flush=True)

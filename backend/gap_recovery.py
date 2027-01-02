@@ -429,10 +429,28 @@ def capture_current_once(pool, provider, fetch, *, cursor=None, guard=lambda:Non
     if row is None:return None,receipt('unmapped')
     iid=str(row['instrument_id'])
     base=dt.datetime.combine(day,dt.time.min,IST)
-    slots={ (base+dt.timedelta(minutes=m)).astimezone(dt.timezone.utc):1
-            for m in minute_grid(row['spans'])
-            if base+dt.timedelta(minutes=m+1,seconds=5)<=now }
+    grid=minute_grid(row['spans'])
+    expected={(base+dt.timedelta(minutes=m)).astimezone(dt.timezone.utc) for m in grid}
+    slots={slot:1 for slot in expected
+           if slot+dt.timedelta(minutes=1,seconds=5)<=now}
     if not slots:return iid,receipt('idle')
+    # Once the entire reviewed session is closed, avoid repeatedly requesting
+    # a complete day (including every overnight cycle). This is a scheduling
+    # optimization, not EOD certification: missing provider-final minutes, or
+    # a different exact provider mapping, still require a real capture.
+    # During the session we retain the original capture/revision behavior.
+    if len(slots)==len(expected):
+        blocked=guard()
+        if blocked:return cursor,receipt(blocked)
+        with pool.transaction() as c:
+            present=_db(c,"""SELECT DISTINCT minute_start FROM gb_market.minute_observations
+                WHERE instrument_id=CAST(:iid AS uuid) AND segment=:segment AND trade_day=:day
+                  AND provider=:provider AND source_key=:source_key AND finality='provider_final'
+                  AND minute_start>=:first AND minute_start<=:last""",
+                iid=iid,segment=row['segment'],day=day,provider=provider,source_key=row['source_key'],
+                first=min(expected),last=max(expected)).scalars().all()
+        if expected.issubset({_aware_minute(stamp) for stamp in present}):
+            return iid,receipt('idle')
     claim=dict(instrument_id=iid,segment=row['segment'],trade_day=day,provider=provider,
                source_key=row['source_key'],kind=row['kind'],slots=slots)
     blocked=guard()
