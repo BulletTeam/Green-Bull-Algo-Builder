@@ -50,7 +50,8 @@ def upgrade():
           AND NEW.consumed_at+interval '5 seconds'<h.broker_cutoff_at
           AND NOT EXISTS(SELECT 1 FROM gb_private.kotak_recovery_grant_terminal x
               WHERE x.owner_id=g.owner_id AND x.run_id=g.run_id)
-          AND ((NEW.recovery_only AND (NEW.action='cancel' OR r.stop_requested))
+          AND ((NEW.recovery_only AND (NEW.action='cancel' OR r.stop_requested
+              OR NEW.consumed_at+interval '5 seconds'<g.entry_until))
             OR (NOT NEW.recovery_only AND NOT r.stop_requested
               AND NEW.consumed_at+interval '5 seconds'<g.entry_until));
       IF NOT FOUND THEN RAISE EXCEPTION 'wire claim scope unavailable' USING ERRCODE='GB017'; END IF;

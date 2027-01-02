@@ -90,7 +90,7 @@ def exercise_kotak_recovery_runtime(pools):
             lot_size_raw="50",tick_size_raw="0.05")
     }
     entry_cap=dict(reference="GB0123456789ABCDEF10",symbol=symbol,exchange="NSE",segment="FNO",
-        product="MIS",side="buy",quantity=100,limit_price="100.1",session_day=day)
+        product="MIS",side="buy",quantity=150,limit_price="100.1",session_day=day)
     canonical=_run_provider_contract("N50",entry_cap,catalog,provider="kotak",certified_kotak=True)
     master_rows={"321":dict(segment="nse_fo",instrument_type="OPTIDX",underlying_raw="NIFTY",
         option_type="CE",expiry_epoch_raw=str(int(dt.datetime.combine(dt.date.fromisoformat(expiry),dt.time(),tzinfo=dt.timezone.utc).timestamp())),
@@ -110,7 +110,7 @@ def exercise_kotak_recovery_runtime(pools):
             VALUES(:u,:a,:e)"""),dict(u=owner,a=account,e=envelope))
         c.execute(text("""INSERT INTO gb_private.execution_safety(owner_id,account_id,max_quantity,max_gross,
             max_account_gross,max_daily_loss,daily_cost_reserve,max_spread_bps)
-            VALUES(:u,:a,100,30000,100000,10000,100,100)"""),dict(u=owner,a=account))
+            VALUES(:u,:a,150,30000,100000,10000,100,100)"""),dict(u=owner,a=account))
         register_live_observation_run(c,owner,run,strategy_id=strategy,strategy_revision="a"*64,
             dataset_digest="b"*64,instrument="N50",name="CI recovery runtime",
             route=route,session_day=day,active=True,
@@ -265,14 +265,36 @@ def exercise_kotak_recovery_runtime(pools):
                 return record_observed_order(c,owner,attempt,account,dict(obs,account_id=str(account)))
 
         # The original entry approval contains NO exit price/order at all.
-        entry_quote=rt.approved_terms(owner,account,run,dict(contract=canonical,side="buy",quantity=100))
+        entry_quote=rt.approved_terms(owner,account,run,dict(contract=canonical,side="buy",quantity=150))
         report=report_for(entry_quote,recovery=False)
-        entry_terms=actual_terms(report,entry_cap["reference"],"buy",100)
+        entry_terms=actual_terms(report,entry_cap["reference"],"buy",150)
         with w.workspace(owner) as c:
             stage_live_order_attempt(c,owner,run,entry,leg,0,entry_terms,catalog)
             claim=synthetic_claim(c,entry)
         oid=submit(entry,entry_terms,report,claim)
-        fill(oid,"complete",100);observe(entry,entry_terms,oid)
+        fill(oid,"complete",150);observe(entry,entry_terms,oid)
+        # Ordinary active strategy target exit BEFORE the stop latch/entry
+        # expiry is risk-reducing through the same exact grant/claim/wire path.
+        normal=uuid4()
+        candidate=dict(leg_id=str(leg),contract=canonical,side="sell",quantity=50)
+        _denied(lambda:rt.recovery_terms(owner,account,run,dict(candidate,quantity=200)),
+                "kotak_recovery_not_confirmed_residual")
+        normal_evidence=report_for(rt.recovery_terms(owner,account,run,candidate),recovery=True)
+        normal_terms=actual_terms(normal_evidence,"GB0123456789ABCDEF19","sell",50)
+        with w.workspace(owner) as c:
+            state=read_live_run_state(c,owner,run)
+            assert state["checkpoint_status"]=="running" and not state["stop_requested"]
+            stage_live_order_attempt(c,owner,run,normal,leg,1,normal_terms,catalog,target_tag="T1",target_quantity=50)
+            proof=rt.permit_recovery_claim(c,owner,run,normal,normal_evidence,clock())
+            nested=c.begin_nested()
+            try:claim_dispatch(c,owner,normal,uuid4(),clock(),recovery_proof=proof)
+            finally:nested.rollback()
+            normal_claim=synthetic_claim(c,normal)
+        normal_oid=submit(normal,normal_terms,normal_evidence,normal_claim)
+        fill(normal_oid,"complete",50);observe(normal,normal_terms,normal_oid)
+        with w.workspace(owner) as c:
+            state=read_live_run_state(c,owner,run)
+            assert state["legs"][0]["remaining_quantity"]==100 and not state["stop_requested"]
         # A second entry is reserved before expiry but never dispatched.
         unsubmitted=uuid4()
         with w.workspace(owner) as c:
@@ -292,7 +314,7 @@ def exercise_kotak_recovery_runtime(pools):
             contract=native.native_contract("kotak",canonical,mapping),terms=entry_terms,evidence=report,
             egress=dict(configured_ip_matches=True,session_opened_by_this_executor=True),now=clock())
         _denied(lambda:rt.certify(**common),"kotak_operator_approval_invalid")
-        assert len(posts)==1
+        assert len(posts)==2
         rt.close();w.dispose()
         rt,session,lease=new_runtime()  # actual durable existing grant, no renewed entry
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
@@ -338,7 +360,7 @@ def exercise_kotak_recovery_runtime(pools):
                 finally:nested.rollback()
                 claim=synthetic_claim(c,attempt)
             return attempt,actual,evidence,claim
-        exit1,exit_terms,exit_report,exit_claim=reserve_exit(100,1,"GB0123456789ABCDEF12")
+        exit1,exit_terms,exit_report,exit_claim=reserve_exit(100,2,"GB0123456789ABCDEF12")
         exit_oid=submit(exit1,exit_terms,exit_report,exit_claim)
         observe(exit1,exit_terms,exit_oid)
         with w.workspace(owner) as c:
@@ -366,7 +388,7 @@ def exercise_kotak_recovery_runtime(pools):
         # recovery-only after 15:30. The entry window still cannot be reopened.
         now[0]=dt.datetime(2026,12,16,10,1,tzinfo=dt.timezone.utc)
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
-        exit2,residual_terms,residual_report,residual_claim=reserve_exit(50,2,"GB0123456789ABCDEF13")
+        exit2,residual_terms,residual_report,residual_claim=reserve_exit(50,3,"GB0123456789ABCDEF13")
         # The actual core runtime marker cannot be directly inserted for a
         # foreign account/run or nonexistent claim, even under this owner.
         with w.workspace(owner) as c:
@@ -461,12 +483,13 @@ def exercise_kotak_recovery_runtime(pools):
             assert c.execute(text("SELECT reason FROM gb_private.kotak_recovery_grant_terminal WHERE owner_id=:u AND run_id=:r"),
                              dict(u=owner,r=run)).scalar_one()=="verified_flat"
             assert c.execute(text("SELECT count(*) FROM gb_private.kotak_wire_consumptions WHERE owner_id=:u AND run_id=:r"),
-                             dict(u=owner,r=run)).scalar_one()==4
+                             dict(u=owner,r=run)).scalar_one()==5
             assert c.execute(text("SELECT count(*) FROM gb_private.kotak_recovery_flat_evidence WHERE owner_id=:u AND run_id=:r"),
                              dict(u=owner,r=run)).scalar_one()==1
-        assert posts==[("place",entry_terms["reference"],"B",100),("place",exit_terms["reference"],"S",100),
+        assert posts==[("place",entry_terms["reference"],"B",150),("place",normal_terms["reference"],"S",50),
+                       ("place",exit_terms["reference"],"S",100),
                        ("cancel",exit_oid),("place",residual_terms["reference"],"S",50)]
         for s in all_sessions:s.request.assert_not_called()
         rt.close()
     print("KOTAK EXIT RECOVERY RUNTIME PG PASS: exact grant/horizon, expired entry no send, durable restart, "
-          "actual fake native emergency residual/cancel, late fill 100→50, 15:31 recovery only, durable one-wire concurrent/restart fence, independent broker-flat proof",flush=True)
+          "active T1 target exit, actual fake native emergency residual/cancel, late fill 100→50, 15:31 recovery only, durable one-wire concurrent/restart fence, independent broker-flat proof",flush=True)

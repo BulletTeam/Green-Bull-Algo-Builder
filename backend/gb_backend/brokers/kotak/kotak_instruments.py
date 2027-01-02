@@ -159,7 +159,7 @@ def resolve_index_option(rows,source,canonical,today):
 
 # Reviewed against the exchange's index-option Price Steps sections. The
 # local review window is not an NSE effective-date or expiry assertion.
-_NSE_TICK_REVIEWS=(dt.date(2026,12,8),dt.date(2026,12,14))
+_NSE_TICK_REVIEWS=(dt.date(2026,12,8),dt.date(2026,12,14),dt.date(2027,1,2))
 _NSE_INDEX_OPTION_TICK_SOURCES={
     "NIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-nifty50",
     "BANKNIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-banknifty",

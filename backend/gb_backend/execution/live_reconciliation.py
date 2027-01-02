@@ -630,9 +630,16 @@ def drive_active_live_run(auth,owner,run_id):
         if stopping and provider=="kotak":
             with auth.paper_worker_workspace(owner) as c:
                 item=read_live_attempt(c,owner,attempt)
-                if item["event_index"]==0 and dispatch_state(c,owner,attempt)["state"]=="not_claimed":
+                pending_dispatch=dispatch_state(c,owner,attempt)["state"]
+                if item["event_index"]==0 and pending_dispatch=="not_claimed":
                     retire_unsubmitted_entry(c,owner,attempt,clock())
                     return dict(run_id=str(run_id),state="local_never_dispatched")
+                if item["event_index"]>0 and pending_dispatch=="not_claimed":
+                    # A stale exit reservation cannot become a new send grant.
+                    # Retain existing exposure and its immutable sequence for
+                    # manual reconciliation, never pretend broker-flat.
+                    return dict(run_id=str(run_id),state="kotak_unsubmitted_exit_requires_manual_reconciliation",
+                                attempt_id=str(attempt),live_orders_enabled=False)
         adapter.reconcile(owner,run_id,attempt)
         # A DAY order may remain open well beyond the decision minute. Never
         # issue another attempt until terminal fill/cancel evidence arrives.

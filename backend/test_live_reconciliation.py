@@ -596,6 +596,33 @@ class SavedExecutionAdapterTests(unittest.TestCase):
                 self.worker.drive_active_live_run(self.auth,self.owner,self.run)
             drive.assert_not_called()
 
+    def test_stopped_kotak_never_claimed_exit_requires_manual_without_retirement_or_wire(self):
+        from contextlib import ExitStack
+        self.row["stop_requested"]=True
+        state=dict(self.state,pending_bindings=[str(self.attempt)],
+                   legs=[{"remaining_quantity":50}])
+        adapter=SimpleNamespace(clock=lambda:self.now,reconcile=Mock())
+        with ExitStack() as stack:
+            for module,name,reply in (
+                (self.dispatch,"live_runtime_available",True),
+                (self.dispatch,"active_execution_adapter",adapter),
+                (self.ledger,"require_active_live_run",self.row),
+                (self.ledger,"read_live_run_state",state),
+                (self.ledger,"read_live_attempt",dict(event_index=1)),
+                (self.dispatch,"dispatch_state",dict(state="not_claimed")),
+            ):
+                stack.enter_context(patch.object(module,name,return_value=reply))
+            stack.enter_context(patch.object(self.ledger,"q",side_effect=self.query))
+            retire=stack.enter_context(patch.object(self.ledger,"retire_unsubmitted_entry"))
+            submit=stack.enter_context(patch.object(self.dispatch,"submit_reserved_live_attempt"))
+            cancel=stack.enter_context(patch.object(self.dispatch,"cancel_reserved_live_attempt"))
+            result=self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+        self.assertEqual(result["state"],"kotak_unsubmitted_exit_requires_manual_reconciliation")
+        self.assertEqual(result["attempt_id"],str(self.attempt))
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(state["legs"][0]["remaining_quantity"],50)
+        for action in (adapter.reconcile,retire,submit,cancel):action.assert_not_called()
+
     def test_saved_strategy_uses_shared_dispatch_and_kotak_wire_in_simulation(self):
         from contextlib import ExitStack
         from ipaddress import IPv4Address
@@ -647,6 +674,8 @@ class SavedExecutionAdapterTests(unittest.TestCase):
             return dict(account_id=self.account,terms=terms)
         def query(_c,sql,/,**params):
             self.assertEqual(params["u"],self.owner)
+            if "kotak_wire_consumptions" in sql:
+                return SimpleNamespace(scalar=lambda:params["claim"])
             if "broker_dispatch_claims" in sql:
                 return SimpleNamespace(scalar=lambda:self.now if claims.get(params["a"])==params["claim"] else None)
             return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:
