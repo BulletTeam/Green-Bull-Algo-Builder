@@ -88,6 +88,10 @@ def admit(profile,limits,sample,policy,engine_sha256):
     from .backtest_long_saved_policy import LongSavedBacktestPolicy
     if type(policy) is not LongSavedBacktestPolicy:
         raise ValueError("exact long historical policy required")
+    if policy.wide_chart_fixture_profile is not None:
+        # The wide codec measurement profile allows disposable tests only.
+        # It cannot be promoted into a runtime policy by a matching hash.
+        raise ValueError("disposable wide chart fixture cannot admit a worker")
     policy_hash=sha256(_canonical(policy.receipt())).hexdigest()
     if (profile.profile_version!=1 or profile.actual_disposable_pg is not True
             or profile.completed is not True or profile.single_engine_evaluation is not True
