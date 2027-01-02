@@ -36,7 +36,7 @@ class RuntimeTests(unittest.TestCase):
                     local_path="/unused",core_path="/unused",slot_path="/unused")
             with self.assertRaisesRegex(ValueError,"disabled"):
                 d.tick()
-            self.assertEqual(d.readiness(),(None,"historical_worker_unavailable"))
+            self.assertEqual(d.readiness(uuid4(),{}),(None,"worker_unavailable"))
 
     def test_dedicated_aad_target_mode_and_no_overwrite(self):
         with TemporaryDirectory() as tmp:
@@ -69,14 +69,19 @@ class RuntimeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"target"):
                         runtime._material()
                 (path/"historical.key").chmod(0o644)
+                self.assertFalse(runtime.still_enabled(descriptor))
                 with self.assertRaises(PermissionError):runtime._material()
+                (path/"historical.key").chmod(0o600)
+                mtime=(path/"historical.key").stat().st_mtime_ns+1_000_000_000
+                os.utime(path/"historical.key",ns=(mtime,mtime))
+                self.assertFalse(runtime.still_enabled(descriptor))
             with self.assertRaises(ValueError):
                 runtime._validate_payload(dict(expected,passwords=dict(expected["passwords"],account="a"*48)),5433)
             with self.assertRaises(ValueError):
                 runtime._validate_payload(dict(expected,passwords=dict(workspace="w"*48,reader="w"*48)),5433)
 
     def test_parent_target_matches_child_loopback_port_and_role(self):
-        descriptor=runtime.Bootstrap("/fixture",5433,"a"*64,"b"*64)
+        descriptor=runtime.Bootstrap("/fixture",5433,"a"*64,"b"*64,(1,2,3,4))
         url=SimpleNamespace(host="127.0.0.1",port=5433,database="gb_core",username="gb_workspace_login")
         pool=SimpleNamespace(service="workspace",_engine=SimpleNamespace(url=url))
         runtime.verify_supervisor_pool(pool,descriptor,"workspace")
@@ -130,20 +135,22 @@ class RuntimeTests(unittest.TestCase):
         d=dispatcher.Dispatcher(identity,pool,p,"a"*64,None,None,
             local_path="/unused",core_path="/unused",slot_path="/unused")
         sample=object()
+        owner=uuid4()
+        saved=dict(instrument="N50",snapshot_hash="c"*64)
         d._heartbeat=(100,sample)
         with patch.object(runtime,"enabled",return_value=True), \
                 patch.object(runtime,"still_enabled",return_value=True) as bound, \
                 patch.object(dispatcher,"monotonic",return_value=110):
-            self.assertEqual(d.readiness(),(p,None))
-            self.assertEqual(d.readiness(dict(instrument="N50",first="2024-01-01",last="2025-12-31")),(p,None))
-            self.assertEqual(d.readiness(dict(instrument="N50",first="2024-01-01",last="2026-01-03")),
-                             (None,"historical_scope_unavailable"))
+            self.assertEqual(d.readiness(owner,saved),(p,None))
+            self.assertEqual(d.readiness(owner,saved,dict(instrument="N50",first="2024-01-01",last="2025-12-31")),(p,None))
+            self.assertEqual(d.readiness(owner,saved,dict(instrument="N50",first="2024-01-01",last="2026-01-03")),
+                             (None,"full_window_policy_unavailable"))
             bound.return_value=False
-            self.assertEqual(d.readiness(),(None,"historical_worker_unavailable"))
+            self.assertEqual(d.readiness(owner,saved),(None,"worker_unavailable"))
         with patch.object(runtime,"enabled",return_value=True), \
                 patch.object(runtime,"still_enabled",side_effect=_unavailable), \
                 patch.object(dispatcher,"monotonic",return_value=115):
-            self.assertEqual(d.readiness(),(None,"historical_worker_unavailable"))
+            self.assertEqual(d.readiness(owner,saved),(None,"worker_unavailable"))
 
 
 if __name__=="__main__":

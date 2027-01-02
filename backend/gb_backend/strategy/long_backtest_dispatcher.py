@@ -6,7 +6,6 @@ A host may schedule tick() in a dedicated historical supervisor later; this
 module never starts one or changes any production configuration.
 """
 from dataclasses import dataclass
-from datetime import date
 from threading import Lock
 from time import monotonic
 from uuid import UUID
@@ -132,8 +131,8 @@ class Dispatcher:
             raise ValueError("historical bootstrap changed")
         self._heartbeat=(monotonic(),bootstrap)
 
-    def readiness(self,scope=None):
-        """Compatible with LongBacktestHttp readiness callback.
+    def readiness(self,owner,saved,scope=None):
+        """Compatible with LongBacktestHttp(owner, saved, scope) callback.
 
         A fresh successful tick and complete measured two-year envelope are
         required. Merely having the classes, fixtures or feature flag is not
@@ -141,22 +140,29 @@ class Dispatcher:
         """
         evidence=self._heartbeat
         if (not runtime.enabled() or evidence is None
-                or monotonic()-evidence[0]>=READY_SECONDS or self.policy.input.calendar_days!=732):
-            return None,"historical_worker_unavailable"
+                or monotonic()-evidence[0]>=READY_SECONDS):
+            return None,"worker_unavailable"
+        if self.policy.input.calendar_days!=732:
+            return None,"full_window_policy_unavailable"
+        # Owner/revision already authenticated by the caller; no workspace
+        # transaction or source scan in this bounded readiness path.
+        if (type(owner) is not UUID or type(saved) is not dict
+                or type(saved.get("instrument")) is not str
+                or saved["instrument"] not in worker.source_authority.INSTRUMENTS
+                or not capacity._hash(saved.get("snapshot_hash"))):
+            return None,"worker_unavailable"
         if scope is not None:
             try:
-                if type(scope) is not dict or set(scope)!={"instrument","first","last"}:
+                if (type(scope) is not dict or set(scope)!={"instrument","first","last"}
+                        or scope["instrument"]!=saved["instrument"]):
                     raise ValueError()
-                first=date.fromisoformat(scope["first"])
-                last=date.fromisoformat(scope["last"])
-                if first.isoformat()!=scope["first"] or last.isoformat()!=scope["last"]:
-                    raise ValueError()
-                if not 1<=(last-first).days+1<=self.policy.input.calendar_days:
+                first,last=worker.source_authority._scope(scope["instrument"],scope["first"],scope["last"])
+                if (last-first).days+1>self.policy.input.calendar_days:
                     raise ValueError()
             except (ValueError,TypeError,KeyError):
-                return None,"historical_scope_unavailable"
+                return None,"full_window_policy_unavailable"
         if not runtime.still_enabled(evidence[1]):
-            return None,"historical_worker_unavailable"
+            return None,"worker_unavailable"
         return self.policy,None
 
     def tick(self,cursor=DispatchCursor()):

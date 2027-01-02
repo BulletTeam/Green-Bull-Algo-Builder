@@ -10,11 +10,13 @@ from pathlib import Path
 import importlib
 import os
 import secrets
+import stat
 import sys
 
 from credential_vault import create_private, private_dir, read_private, seal, unseal
 from pg_runtime import RuntimePool
 from . import backtest_source_snapshot as pipeline
+from ..database import backtest_source_generation as source_authority
 from .long_backtest_worker import HistoricalDependencies
 
 SCOPE="historical-backtest-runtime"
@@ -38,6 +40,7 @@ class Bootstrap:
     port:int
     envelope_sha256:str
     engine_sha256:str
+    key_identity:tuple[int,int,int,int]
 
 
 def enabled():
@@ -113,14 +116,26 @@ def _engine():
     return engine
 
 
+def _key_identity(path):
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+            or info.st_mode&0o077 or info.st_nlink!=1 or info.st_size!=32):
+        raise PermissionError("invalid historical key file")
+    return info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns
+
+
 def _material(expected=None):
     path,port=_config()
     raw=read_private(path/"historical.aes")
     engine=_engine()
-    config=Bootstrap(str(path),port,sha256(raw).hexdigest(),pipeline._engine_sha(engine))
+    key_path=path/"historical.key"
+    key_identity=_key_identity(key_path)
+    config=Bootstrap(str(path),port,sha256(raw).hexdigest(),pipeline._engine_sha(engine),key_identity)
     if expected is not None and (type(expected) is not Bootstrap or config!=expected):
         raise ValueError("historical bootstrap changed")
-    key=read_private(path/"historical.key")
+    key=read_private(key_path)
+    if _key_identity(key_path)!=key_identity:
+        raise ValueError("historical key changed during bootstrap")
     pw=_validate_payload(unseal(key,SCOPE,raw),port)
     return config,pw,engine
 
@@ -136,6 +151,10 @@ def _dependencies(expected=None):
         reader=RuntimePool("reader",pw["reader"],port=descriptor.port,pool_size=1)
         if not workspace.check_ready() or not reader.check_ready():
             raise ValueError("historical database unavailable")
+        # Exact generation trigger/topology and reader rights, catalog only.
+        # This is not a claim of coverage for any requested market range.
+        with reader.transaction() as c:
+            source_authority._check_contract(c)
         return descriptor,HistoricalDependencies(workspace,reader,engine,close)
     except BaseException:
         close()
@@ -179,6 +198,7 @@ def still_enabled(expected):
     try:
         path,port=_config()
         return (type(expected) is Bootstrap and str(path)==expected.directory and port==expected.port
+                and _key_identity(path/"historical.key")==expected.key_identity
                 and sha256(read_private(path/"historical.aes")).hexdigest()==expected.envelope_sha256
                 and pipeline._engine_sha(_engine())==expected.engine_sha256)
     except (ValueError,OSError,RuntimeError):
