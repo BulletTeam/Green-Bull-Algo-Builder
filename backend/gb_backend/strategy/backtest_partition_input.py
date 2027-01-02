@@ -140,7 +140,8 @@ def _consume_typed_partition(contracts, rows, *, scope, days, first, last,
 
 
 def read_partitioned_saved_history(pool, body, *, today=None,
-                                   partition_days=history.MAX_DAYS, typed_source=False, experimental_stream_typed=False, long_policy=None):
+                                   partition_days=history.MAX_DAYS, typed_source=False, experimental_stream_typed=False, long_policy=None,
+                                   skip_days=frozenset()):
     """Assemble exact reviewed archive observations under ONE repeatable snapshot.
 
     Use the existing calendar/spot/option reader and canonical receipt. Every
@@ -203,7 +204,9 @@ def read_partitioned_saved_history(pool, body, *, today=None,
                 fno = reviewed_calendar_day(calendar, segment.replace("_EQ", "_FNO"), stamp)
                 witness[stamp] = [eq.get("evidence_digest"), fno.get("evidence_digest")]
                 states = (eq["status"], fno["status"])
-                if states == ("closed", "closed"):
+                if states == ("closed", "closed") or day in skip_days:
+                    # skip_days is only ever supplied by the explicit partial wrapper
+                    # below, which reports every such day; it is never silent.
                     pass
                 elif "unknown" in states:
                     gaps.append(dict(date=stamp, reason="reviewed_calendar_unavailable"))
@@ -461,3 +464,39 @@ def read_partitioned_saved_history(pool, body, *, today=None,
             data, receipt = history._dataset_receipt(
                 scope, spot, contracts, options, consume_rows=True, **coverage)
     return data, receipt
+
+
+# Gaps that may be set aside only by an explicit partial request. Integrity
+# failures (invalid/ambiguous archived evidence, budgets) are never skippable.
+SKIPPABLE_GAP_REASONS = frozenset((
+    "reviewed_calendar_unavailable", "unsupported_or_conflicting_session",
+    "missing_archived_spot_minutes", "missing_exact_archived_options"))
+MAX_PARTIAL_PASSES = 4
+
+
+def read_partial_saved_history(pool, body, **kw):
+    """Run the strict reader over the days that have complete evidence.
+
+    Each unsupported day is removed from the window and reported with its
+    reason in receipt['skipped_days']; nothing is estimated or filled in. The
+    strict reader still proves every remaining day exactly. Any non-skippable
+    failure, or no remaining day, stays unavailable as before.
+    """
+    skipped = {}
+    for _ in range(MAX_PARTIAL_PASSES):
+        data, receipt = read_partitioned_saved_history(
+            pool, body, skip_days=frozenset(date.fromisoformat(d) for d in skipped), **kw)
+        if data is not None:
+            receipt["skipped_days"] = [dict(date=d, reason=r) for d, r in sorted(skipped.items())]
+            receipt["partial"] = bool(skipped)
+            return data, receipt
+        gaps = receipt.get("gaps") or []
+        if (receipt.get("state") != "history_unavailable" or not gaps
+                or any(g.get("reason") not in SKIPPABLE_GAP_REASONS for g in gaps)
+                or any(g["date"] in skipped for g in gaps)):
+            receipt["skipped_days"] = [dict(date=d, reason=r) for d, r in sorted(skipped.items())]
+            return None, receipt
+        for g in gaps:
+            skipped[g["date"]] = g["reason"]
+    receipt["skipped_days"] = [dict(date=d, reason=r) for d, r in sorted(skipped.items())]
+    return None, receipt
