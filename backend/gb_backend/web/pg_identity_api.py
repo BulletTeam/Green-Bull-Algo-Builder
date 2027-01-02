@@ -54,16 +54,30 @@ def _prepare_kotak_runtime(auth,runtime_dir,environment):
     return runtime
 
 
+QUANT_MODES=("off","browser_test","lab_live")
+
+
+def resolve_quant_mode(env):
+    """browser_test is the isolated fixture build and can never be Live.
+
+    lab_live serves the same Quant Lab on a real desk. It enables nothing by
+    itself: Live still needs every existing operator gate
+    (GB_LIVE_EXECUTION, provider certification, account-risk proof).
+    """
+    mode=env.get("GB_QUANT_LAB_MODE","off")
+    if mode not in QUANT_MODES:
+        raise ValueError("Invalid Quant Lab mode")
+    if mode=="browser_test" and env.get("GB_LIVE_EXECUTION")=="authorized":
+        raise ValueError("The browser test cannot run with Live execution enabled")
+    return mode,mode in ("browser_test","lab_live")
+
+
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
-    quant_mode=os.environ.get("GB_QUANT_LAB_MODE","off")
-    if quant_mode not in ("off","browser_test"):
-        raise ValueError("Invalid Quant Lab mode")
-    if quant_mode=="browser_test" and os.environ.get("GB_LIVE_EXECUTION")=="authorized":
-        raise ValueError("The browser test cannot run with Live execution enabled")
+    quant_mode,quant_lab=resolve_quant_mode(os.environ)
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
-    if quant_mode=="browser_test" and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
+    if quant_lab and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
         from gb_backend.brokers.upstox.hosted_oauth import HostedOAuth, OAuthDenied, load_config
         from credential_vault import LocalVault
         try:
@@ -176,4 +190,4 @@ def app_factory():
                         if kotak_runtime is not None:await asyncio.to_thread(kotak_runtime.close)
                 finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan,
-                      quant_test_build=quant_mode=="browser_test")
+                      quant_test_build=quant_lab)
