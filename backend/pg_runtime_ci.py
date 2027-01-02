@@ -1861,7 +1861,12 @@ def main():
         exercise_private_upstox_archive(pools,archive_owner,archive_stranger)
         exercise_observed_orders(pools,u,v)
         from pg_kotak_recovery_ci import exercise_kotak_recovery
-        exercise_kotak_recovery(pools)
+        # Dedicated two-connection test pool only for the actual advisory-lock race.
+        kotak_race_pool=RuntimePool("workspace",pw["workspace"],port=port,pool_size=2)
+        try:
+            exercise_kotak_recovery(pools,kotak_race_pool)
+        finally:
+            kotak_race_pool.dispose()
         from pg_multicase_observation_ci import exercise_multicase_observation
         exercise_multicase_observation(pools)
         from pg_paper_receipt_ci import exercise_paper_receipt

@@ -14,7 +14,7 @@ class RunLedgerRouteProjection(TestCase):
         self.row=dict(attempt_id=self.attempt,leg_id=self.leg,event_index=0,
                       original={"fields":"opaque pending fixture"},contract={"instrument":"fixture"},
                       target_tag=None,target_quantity=None,terms=None,account_id=None,provider=None,
-                      version=None,observation=None,dispatch_claim=None,dispatch_outcome=None)
+                      version=None,observation=None,dispatch_claim=None,dispatch_outcome=None,local_retired_at=None)
         self.projected=dict(legs=[dict(leg_id=str(self.leg),exit_attempts=[])],markers=[],pending_bindings=[str(self.attempt)])
 
     def state(self):

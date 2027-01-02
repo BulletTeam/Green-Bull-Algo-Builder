@@ -96,6 +96,8 @@ def _observed_scope(c,owner,binding_id):
 def bind_observed_order(c,owner,account,binding_id,expected,*,expected_provider="groww"):
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
+    if expected_provider=="kotak" and q(c,"SELECT 1 FROM gb_private.broker_unsubmitted_attempts WHERE owner_id=:u AND attempt_id=:a",u=owner,a=binding_id).scalar():
+        raise Denied("dispatch_locally_retired")
     expected=execution_binding(expected)
     ack=q(c,"""SELECT acknowledgement FROM gb_private.broker_dispatch_outcomes
         WHERE owner_id=:u AND attempt_id=:b AND outcome='acknowledged'""",u=owner,b=binding_id).scalar()
@@ -634,6 +636,36 @@ def read_live_attempt(c,owner,attempt_id):
     return dict(row)
 
 
+def retire_unsubmitted_entry(c,owner,attempt_id,now):
+    """Record a stopped Kotak entry proven never dispatched, not a broker result.
+
+    The owner ledger lock is shared with claim and observed-binding writes.
+    Existing unknown claims are never retired or resent. Original attempt
+    identity remains immutable and readable for audit.
+    """
+    from datetime import datetime
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware retirement clock required")
+    attempt=read_live_attempt(c,owner,attempt_id)
+    run=require_active_live_run(c,owner,attempt["run_id"])
+    if (attempt["event_index"]!=0 or not run["stop_requested"]
+            or run["execution_account_id"]!=attempt["account_id"]
+            or run["snapshot"].get("_certified_execution_provider")!="kotak"
+            or run["route_binding"].get("providers",{}).get("execution_account_id")!="kotak"):
+        raise Denied("unsubmitted_retirement_scope")
+    if q(c,"""SELECT 1 FROM gb_private.broker_dispatch_claims WHERE owner_id=:u AND attempt_id=:a
+        UNION ALL SELECT 1 FROM gb_private.broker_dispatch_outcomes WHERE owner_id=:u AND attempt_id=:a
+        UNION ALL SELECT 1 FROM gb_private.broker_order_bindings WHERE owner_id=:u AND (binding_id=:a OR
+            (account_id=:account AND session_day=CAST(:day AS date) AND order_reference=:ref))
+        UNION ALL SELECT 1 FROM gb_private.broker_order_observations WHERE owner_id=:u AND binding_id=:a
+        LIMIT 1""",u=owner,a=attempt_id,account=attempt["account_id"],day=attempt["terms"]["session_day"],
+        ref=attempt["terms"]["reference"]).scalar():
+        raise Denied("unsubmitted_retirement_not_proven")
+    q(c,"""INSERT INTO gb_private.broker_unsubmitted_attempts(owner_id,attempt_id,reason,retired_at)
+        VALUES(:u,:a,'stopped_before_dispatch',:now) ON CONFLICT DO NOTHING""",u=owner,a=attempt_id,now=now)
+    return dict(state="local_never_dispatched",attempt_id=str(attempt_id),execution_eligible=False,live_orders_enabled=False)
+
+
 def read_live_run_state(c,owner,run_id):
     """All reserved attempts, including those with no broker response yet."""
     from .order_intents import project_observed_basket
@@ -643,24 +675,40 @@ def read_live_run_state(c,owner,run_id):
     provider=providers.get("execution_account_id") if isinstance(providers,dict) else None
     if provider not in ("groww","kotak","dhan","upstox"):
         raise ValueError("run execution provider unavailable")
-    rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,a.target_tag,a.target_quantity,
+    kotak_active=provider=="kotak"
+    retirement_column="t.retired_at" if kotak_active else "NULL::timestamptz"
+    retirement_join=("LEFT JOIN gb_private.broker_unsubmitted_attempts t ON t.owner_id=a.owner_id AND t.attempt_id=a.attempt_id" if kotak_active else "")
+    rows=q(c,f"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,a.target_tag,a.target_quantity,
         b.terms,b.account_id,b.provider,o.version,o.observation,
-        d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
+        d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome,{retirement_column} AS local_retired_at
         FROM gb_private.broker_run_attempts a
         LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
         LEFT JOIN gb_private.broker_dispatch_outcomes do_ ON do_.owner_id=a.owner_id AND do_.attempt_id=a.attempt_id
+        {retirement_join}
         LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
         LEFT JOIN LATERAL (SELECT version,observation FROM gb_private.broker_order_observations
           WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
         WHERE a.owner_id=:u AND a.run_id=:r ORDER BY a.leg_id,a.event_index LIMIT 513""",
         u=owner,r=run_id).mappings().all()
     if len(rows)>512:raise ValueError("live run attempt capacity")
-    legs={};contracts={};targets={}
+    legs={};contracts={};targets={};recorded_events={};retired_legs=set();retired=[]
     scope=run["snapshot"].get("_confirmed_case_binding")
     case_pins=None
     if MULTICASE_OBSERVATION_FLAG in run["snapshot"] or MULTICASE_OBSERVATION_GROUPS in run["snapshot"]:
         case_pins=_multicase_pins(run["snapshot"],owner,run_id,account,run["strategy_id"],run["strategy_revision"])
     for row in rows:
+        leg_id=row["leg_id"]
+        if row["event_index"]!=recorded_events.get(leg_id,0) or leg_id in retired_legs:
+            raise ValueError("live run attempt sequence")
+        recorded_events[leg_id]=row["event_index"]+1
+        if row["local_retired_at"] is not None:
+            if (provider!="kotak" or run["snapshot"].get("source")!="live_supervisor"
+                    or row["event_index"]!=0 or row["dispatch_claim"] is not None
+                    or row["dispatch_outcome"] is not None or row["terms"] is not None
+                    or row["version"] is not None or row["observation"] is not None
+                    or str(row["attempt_id"]) in run["snapshot"].get("_live_cancel_journal",{})):
+                raise ValueError("retired entry has contradictory broker evidence")
+            retired_legs.add(leg_id);retired.append(str(row["attempt_id"]));continue
         if case_pins is not None:
             pinned=case_pins.get(str(row["leg_id"]))
             if (pinned is None or (row["event_index"]==0 and (row["original"]["side"]!=pinned["side"]
@@ -751,8 +799,9 @@ def read_live_run_state(c,owner,run_id):
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
                 basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
                 basket_mixed_roll_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("mixed_roll_candidates")),
-                dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
-                    else row["dispatch_outcome"] or "unknown") for row in rows})
+                **({"local_retired_bindings":retired} if retired else {}),
+                dispatch_states={str(row["attempt_id"]):("local_never_dispatched" if row["local_retired_at"] is not None
+                    else "not_claimed" if row["dispatch_claim"] is None else row["dispatch_outcome"] or "unknown") for row in rows})
 
 
 
@@ -1014,6 +1063,8 @@ def next_pending_live_attempt(c,owner,session_day,after=None):
         WHERE a.owner_id=:u AND a.session_day=:d AND r.execution_mode='live'
           AND ((r.status='interrupted' AND r.stop_requested AND r.snapshot->>'source'='live_observation_only')
             OR (r.status='running' AND r.snapshot->>'source'='live_supervisor'))
+          AND NOT EXISTS(SELECT 1 FROM gb_private.broker_unsubmitted_attempts t
+              WHERE t.owner_id=a.owner_id AND t.attempt_id=a.attempt_id)
           AND (o.observation IS NULL OR o.observation->>'state' NOT IN ('filled','cancelled','rejected'))
         ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR a.attempt_id>CAST(:after AS uuid) THEN 0 ELSE 1 END,a.attempt_id
         LIMIT 1""",u=owner,d=session_day,after=after).mappings().first()
@@ -1656,18 +1707,30 @@ def live_account_risk_scope(c,owner,account,run_id,session_day,*,ignore_attempt=
         daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
         WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=account).mappings().first()
     policy={**describe(policy),**live_policy(policy)}
-    rows=q(c,"""SELECT a.attempt_id,a.run_id,a.terms AS original,a.contract AS canonical_contract,b.terms,o.observation
+    provider=run["route_binding"].get("providers",{}).get("execution_account_id")
+    retirement_column="t.retired_at" if provider=="kotak" else "NULL::timestamptz"
+    retirement_join=("LEFT JOIN gb_private.broker_unsubmitted_attempts t ON t.owner_id=a.owner_id AND t.attempt_id=a.attempt_id" if provider=="kotak" else "")
+    rows=q(c,f"""SELECT a.attempt_id,a.run_id,a.event_index,a.terms AS original,a.contract AS canonical_contract,b.terms,o.observation,
+        d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome,{retirement_column} AS local_retired_at
         FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
+        LEFT JOIN gb_private.broker_dispatch_outcomes do_ ON do_.owner_id=a.owner_id AND do_.attempt_id=a.attempt_id
+        {retirement_join}
         LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
         LEFT JOIN LATERAL (SELECT observation FROM gb_private.broker_order_observations
           WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
         WHERE a.owner_id=:u AND a.account_id=:a AND a.session_day=CAST(:d AS date)
         ORDER BY a.attempt_id LIMIT 513""",u=owner,a=account,d=session_day).mappings().all()
     if len(rows)>512:raise Denied("account_risk_capacity")
-    provider=run["route_binding"].get("providers",{}).get("execution_account_id")
     positions={}
     observations=[];ignored=False
     for row in rows:
+        if row["local_retired_at"] is not None:
+            if (provider!="kotak" or row["event_index"]!=0 or row["attempt_id"]==ignore_attempt
+                    or row["dispatch_claim"] is not None or row["dispatch_outcome"] is not None
+                    or row["terms"] is not None or row["observation"] is not None):
+                raise Denied("retired_entry_evidence_conflict")
+            continue
         if row["attempt_id"]==ignore_attempt:
             if row["run_id"]!=run_id or row["terms"] is not None or row["observation"] is not None:
                 raise Denied("account_risk_evidence_changed")
