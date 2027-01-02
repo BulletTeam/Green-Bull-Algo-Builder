@@ -2043,6 +2043,10 @@ def main():
             exercise_kotak_recovery_runtime(dict(pools,workspace=wire_race_pool))
         finally:
             wire_race_pool.dispose()
+        # Exact historical repair seeds its own calendar and index bars;
+        # run after fixtures with whole-table assertions, before backup.
+        from pg_index_minutes_ci import exercise_exact_spot_repair
+        exercise_exact_spot_repair(pools)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
