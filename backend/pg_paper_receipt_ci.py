@@ -429,6 +429,8 @@ def exercise_expired_paper_release(pools,owner,other,run,former_store,ledger_sta
         assert fresh.status_code==400 and fresh.json()["error"]=="recovery_not_available",fresh.text
         foreign=stranger.post(release,json=body)
         assert foreign.status_code==404,foreign.text
+        switched=stranger.post(release,json=body,headers={"X-GB-Principal":str(owner)})
+        assert switched.status_code==409 and switched.json()["error"]=="profile_session_changed",switched.text
         assert ledger_state(run)==(initial,initial_ledger)
         stopped=client.post(stop,json=dict(run_id=str(run)))
         assert stopped.status_code==200 and stopped.json()["stop_requested"] is True,stopped.text
