@@ -510,9 +510,19 @@ def _exercise(pools,market,core,cluster,pw,temp,core_dir):
         policy=policy.receipt(),evidence=evidence,verified=verified,
         independent_verification_seconds=time.monotonic()-verify_start,
         production_capacity_approved=False,fixture_synthetic=True)
-    # Do not construct approved limits or launch production dispatcher here.
-    # A genuine cgroup-visible runner and explicit reviewed test profile
-    # approval are needed for a separate positive admission/browser test.
+    # Explicit dedicated standard-hosted positive fixture only. The approval
+    # is this same-run, completed and independently checked synthetic digest;
+    # never an installed production profile or bypassed resource guard.
+    if os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE")=="approved-bounded-732d-single":
+        if evidence.get("child_cgroup_capacity_available") is not True:
+            raise ValueError("genuine measured child capacity unavailable")
+        cap.probe_linux(Path(temp),Path(core_dir))
+        from pg_long_positive_browser import exercise_positive_long_backtest
+        exercise_positive_long_backtest(pools,market,core,pw,temp,core_dir,
+            policy=policy,profile=profile,approved_profile_sha256=profile.digest(),
+            scope=scope,settings=saved["settings"],measurement_owner=owner,
+            measurement_run=run,measurement_evidence=evidence,oracle=oracle)
+    # Default measurement path does not approve limits or run a dispatcher.
 
 
 def main():

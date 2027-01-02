@@ -39,16 +39,27 @@ import hashlib
 def guard():
     """Explicit mode selection, before importing or connecting to PostgreSQL."""
     mode=os.getenv("GB_LONG_BACKTEST_BENCHMARK")
+    if os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE") is not None and mode!="ci-local-disposable":
+        raise SystemExit("Exact dedicated positive review fixture required")
     if mode in ("local-disposable","ci-local-disposable"):
         ci_local=mode=="ci-local-disposable"
+        positive=os.getenv("GB_LONG_WORKER_POSITIVE_FIXTURE")
+        # Only the one explicitly reviewed positive synthetic fixture variant
+        # may consume a same-run measurement. No broad CI/local admission.
+        expected_review=("review/bounded-732-positive-browser-20270102",
+                         "Disposable bounded 732 positive browser",
+                         "bounded-732-positive-browser") if positive=="approved-bounded-732d-single" else (
+                         "review/bounded-732-worker-capacity-20270102",
+                         "Disposable bounded 732 worker measurement",
+                         "bounded-732-worker")
+        if positive is not None and (not ci_local or positive!="approved-bounded-732d-single"):
+            raise SystemExit("Exact dedicated positive review fixture required")
         if ci_local and (os.getenv("GITHUB_ACTIONS")!="true"
                 or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted"
                 or os.getenv("RUNNER_OS")!="Linux"
                 or os.getenv("GITHUB_REPOSITORY")!="BulletTeam/Green-Bull-Algo-Builder"
                 or os.getenv("GITHUB_EVENT_NAME")!="pull_request"
-                or os.getenv("GITHUB_HEAD_REF")!="review/bounded-732-worker-capacity-20270102"
-                or os.getenv("GITHUB_WORKFLOW")!="Disposable bounded 732 worker measurement"
-                or os.getenv("GITHUB_JOB")!="bounded-732-worker"):
+                or (os.getenv("GITHUB_HEAD_REF"),os.getenv("GITHUB_WORKFLOW"),os.getenv("GITHUB_JOB"))!=expected_review):
             raise SystemExit("Exact dedicated GitHub-hosted review measurement required")
         if ((not ci_local and os.getenv("GITHUB_ACTIONS")=="true") or os.getenv("GB_PG_DISPOSABLE")!="yes"
                 or os.getenv("GB_PG_FIXTURE_PASSWORD")!="disposable-ci-fixture"
