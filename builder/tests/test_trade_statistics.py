@@ -84,6 +84,37 @@ class TradeStatisticsTests(unittest.TestCase):
         self.assertEqual(gb.basket_excursion_values(rows[1]),(None,None))
         self.assertEqual(gb.basket_excursion_values(dict(margin=1000,mtm_low=0,mtm_peak=0)),(0,0))
 
+    def test_case_breakdown_keeps_exact_index_for_duplicate_names(self):
+        rows = [self.trade(120, case="Same case", case_index=0),
+                self.trade(-50, case="Same case", case_index=1),
+                self.trade(-20, "2026-01-06", case="Same case", case_index=1)]
+        before = [dict(t) for t in rows]
+        result = gb.analyze(rows, 1000, 1)
+        exact = result["by_case"]
+        self.assertEqual([r["case_index"] for r in exact], [0, 1])
+        self.assertEqual([r["case_name"] for r in exact], ["Same case", "Same case"])
+        self.assertEqual([r["case_identity"] for r in exact], ["exact_case_index"]*2)
+        self.assertEqual(len({r["k"] for r in exact}), 2)
+        self.assertEqual([(r["n"], r["net"], r["wins"], r["losses"]) for r in exact],
+                         [(1, 120, 1, 0), (2, -70, 0, 2)])
+        self.assertEqual([r["profit_factor_state"] for r in exact], ["unbounded", "finite"])
+        self.assertEqual(sum(r["net"] for r in exact), gb.calc_stats(rows, 1000)["net"])
+        self.assertEqual(sum(r["n"] for r in exact), len(rows))
+        self.assertEqual(rows, before)
+
+    def test_case_breakdown_does_not_alias_legacy_label_to_exact_case(self):
+        rows = [self.trade(10, case="Same case", case_index=0),
+                self.trade(-5, case="Same case"),
+                self.trade(3, case="Same case", case_index=True)]
+        result = gb.analyze(rows, 1000, 1)["by_case"]
+        self.assertEqual([(r["case_index"], r["case_identity"], r["n"], r["net"]) for r in result],
+                         [(0, "exact_case_index", 1, 10), (None, "unverified_legacy_label", 2, -2)])
+        self.assertEqual(len({r["k"] for r in result}), 2)
+        self.assertEqual(sum(r["net"] for r in result), 8)
+        with self.assertRaisesRegex(ValueError, "case identity"):
+            gb.analyze([self.trade(1, case="A", case_index=0),
+                        self.trade(2, case="B", case_index=0)], 1000, 1)
+
     def test_metric_state_distinguishes_unbounded_and_missing(self):
         self.assertEqual(gb.calc_stats([], 1000)["profit_factor_state"], "no_trades")
         self.assertEqual(gb.calc_stats([self.trade(0)], 1000)["profit_factor_state"], "undefined")
