@@ -278,7 +278,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     from decimal import Decimal,InvalidOperation
     from hmac import compare_digest
     from uuid import UUID
-    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
+    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract,_RecoveryWirePermit
     from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,recheck_bound_account_egress
     from gb_backend.execution.live_dispatch import live_runtime_available
     from gb_backend.execution.live_reconciliation import _active_execution_provider
@@ -385,6 +385,8 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
                 or not _final_kotak_permit(certified,clock(),"recovery" if report.get("recovery_only") is True else "entry")):
             return False
         used=True
+        if report.get("recovery_only") is True:
+            return _RecoveryWirePermit(certified,ucc,action,requested,option,order_id)
         return True
 
     adapter=NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
@@ -412,7 +414,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
     from copy import deepcopy
     from datetime import datetime
     from uuid import UUID
-    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
+    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract,_RecoveryWirePermit
     from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,recheck_bound_account_egress
     from gb_backend.execution.live_dispatch import live_runtime_available
     from gb_backend.execution.live_reconciliation import _active_execution_provider
@@ -491,7 +493,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
                 or binding()!=original or not _final_kotak_permit(proof,clock(),"recovery")):
             return False
         used=True
-        return True
+        return _RecoveryWirePermit(proof,ucc,action,requested,option,oid)
 
     adapter=NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
         kotak_account_proof=verify,authorize=permit,clock=clock)

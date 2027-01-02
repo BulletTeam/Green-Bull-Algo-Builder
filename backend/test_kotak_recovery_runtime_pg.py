@@ -356,6 +356,33 @@ def exercise_kotak_recovery_runtime(pools):
         now[0]=dt.datetime(2026,12,16,10,1,tzinfo=dt.timezone.utc)
         _denied(lambda:rt.context(owner,account),"kotak_operator_approval_invalid")
         exit2,residual_terms,residual_report,residual_claim=reserve_exit(50,2,"GB0123456789ABCDEF13")
+        # Boolean/direct native authorizers cannot extend the entry fence.
+        contract=native.native_contract("kotak",canonical,mapping)
+        direct=native.NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
+            kotak_account_proof=lambda *args:True,authorize=lambda *args:True,clock=clock)
+        pre_posts=list(posts)
+        with patch.object(native,"request",side_effect=AssertionError("invalid permit reached fake wire")) as denied_wire:
+            _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            _denied(lambda:direct._permit("submit",residual_terms,dict(contract,expiry=day)),"outside_regular_session")
+            for proof in (False,None,dict(authority="recovery")):
+                direct.authorize=lambda *args:proof
+                _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            cert=dict(authority="recovery",claim_id=residual_claim,broker_whitelist_verified=True,
+                      operator_approved=True,permit_until=(clock()+dt.timedelta(minutes=1)).isoformat())
+            for bad_account,bad_terms,bad_cert in (
+                ("foreign",residual_terms,cert),
+                (ucc,dict(residual_terms,quantity=100),cert),
+                (ucc,residual_terms,dict(cert,permit_until=clock().isoformat()))):
+                permit=native._RecoveryWirePermit(bad_cert,bad_account,"submit",bad_terms,contract,None)
+                direct.authorize=lambda *args:permit
+                _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            permit=native._RecoveryWirePermit(cert,ucc,"submit",residual_terms,contract,None)
+            # Consume once without sending: replay may never reach wire.
+            assert permit.consume(ucc,"submit",residual_terms,contract,None,clock())
+            direct.authorize=lambda *args:permit
+            _denied(lambda:direct.submit(residual_terms,contract),"native_mutation_not_authorized")
+            denied_wire.assert_not_called()
+        assert posts==pre_posts
         residual_oid=submit(exit2,residual_terms,residual_report,residual_claim)
         fill(residual_oid,"complete",50);observe(exit2,residual_terms,residual_oid)
         with w.workspace(owner) as c:

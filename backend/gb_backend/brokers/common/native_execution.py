@@ -10,6 +10,8 @@ by the active supervisor.
 import datetime as dt
 import json
 import re
+from copy import deepcopy
+from threading import Lock
 from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -119,6 +121,30 @@ def native_contract(provider,canonical,mapping):
     return dict(provider=provider,instrument_key=key,trading_symbol=symbol,order_symbol=order_symbol,freeze_quantity=freeze,
         **{k:canonical[k] for k in keys})
 
+ 
+class _RecoveryWirePermit:
+    """Internal one-use result of the host's final, durable recovery certificate.
+
+    No adapter option extends a session. Only the owner-scoped workspace
+    callback creates this exact wire binding after its final DB/egress recheck.
+    """
+    def __init__(self,proof,account,action,terms,contract,order_id):
+        if (not isinstance(proof,dict) or proof.get("authority")!="recovery"
+                or proof.get("broker_whitelist_verified") is not True
+                or proof.get("operator_approved") is not True or proof.get("claim_id") is None):
+            raise NeoError("native_mutation_not_authorized")
+        self._deadline=dt.datetime.fromisoformat(proof["permit_until"])
+        self._scope=deepcopy((account,action,terms,contract,order_id))
+        self._lock=Lock();self._used=False
+
+    def consume(self,account,action,terms,contract,order_id,now):
+        with self._lock:
+            if self._used:return False
+            self._used=True
+            return (self._deadline.utcoffset() is not None
+                    and now+dt.timedelta(seconds=5)<self._deadline
+                    and self._scope==(account,action,terms,contract,order_id))
+
 
 class NativeExecution:
     """One selected, independently verified account. No mutable global broker."""
@@ -174,10 +200,28 @@ class NativeExecution:
     def _permit(self,action,terms,contract,order_id=None):
         now=self.clock();_day(now,terms)
         local=now.astimezone(IST)
-        if local.weekday()>=5 or not 555<=local.hour*60+local.minute<930:
+        minute=local.hour*60+local.minute
+        regular=555<=minute<930
+        # A post-15:30 exception is possible only for reviewed, nonexpiring
+        # NSE Kotak recovery; the callback must issue a fresh one-use permit,
+        # not a Boolean. Its deadline is the independently pinned earlier cutoff.
+        extension=(self.provider=="kotak" and terms["exchange"]=="NSE" and
+            930<=minute<945 and dt.date.fromisoformat(contract["expiry"])>
+            dt.date.fromisoformat(terms["session_day"]))
+        if local.weekday()>=5 or not (regular or extension):
             raise NeoError("outside_regular_session")
-        if not callable(self.authorize) or self.authorize(self.provider,self.account,action,
-                dict(terms),dict(contract),order_id,now) is not True:
+        if not callable(self.authorize):raise NeoError("native_mutation_not_authorized")
+        permit=self.authorize(self.provider,self.account,action,dict(terms),dict(contract),order_id,now)
+        if type(permit) is _RecoveryWirePermit and self.provider=="kotak":
+            current=self.clock();_day(current,terms)
+            last=current.astimezone(IST)
+            last_minute=last.hour*60+last.minute
+            expiring=dt.date.fromisoformat(contract["expiry"])<=dt.date.fromisoformat(terms["session_day"])
+            if (last.weekday()>=5 or not 555<=last_minute<945 or
+                    (last_minute>=930 and (terms["exchange"]!="NSE" or expiring))
+                    or not permit.consume(self.account,action,terms,contract,order_id,current)):
+                raise NeoError("native_mutation_not_authorized")
+        elif not regular or permit is not True:
             raise NeoError("native_mutation_not_authorized")
 
     def _ack(self,terms,order_id,status):
