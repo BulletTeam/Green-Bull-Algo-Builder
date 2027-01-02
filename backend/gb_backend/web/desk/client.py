@@ -4,6 +4,7 @@ from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view, historical_stress_view
 from .retained_index_stress_view import JS as RETAINED_INDEX_STRESS_JS
 from .prepared_latency_view import JS as PREPARED_LATENCY_JS
+from .long_backtest_client import JS as LONG_BACKTEST_JS
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
  let bytes;
@@ -782,6 +783,7 @@ function savedBacktestPanel(s,row,crossSession=null){
  return panel;
 }
 """
+BACKTEST_JS += LONG_BACKTEST_JS
 
 STRATEGY_LIBRARY_JS = r"""
 let libraryRevision=0,libraryLoadRevision=0,libraryBusy=false;

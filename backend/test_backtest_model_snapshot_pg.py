@@ -61,6 +61,17 @@ def exercise_model_snapshot_storage(pools,admin):
               "sl":{"mode":"none"},"tp":{"mode":"none"},"time_stop":1}]}
     with workspace.workspace(owner) as c:
         saved=save(c,owner,"PG model snapshot fixture","N50",settings)
+    from pg_identity import PgIdentity
+    from test_long_backtest_http import exercise_long_http_contract
+    # Disposable fixture only: isolate earlier deliberately throttled login
+    # attempts. The test-only capability never admits a job without a worker.
+    with pools["identity"].transaction() as c:
+        c.execute(text("DELETE FROM gb_identity.attempts"))
+    test_auth=PgIdentity(pools["identity"],workspace,pools["account"],bytes(32),market_reader=reader)
+    exercise_long_http_contract(test_auth,"https://desk.example",
+        dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"]),scope)
+    with pools["identity"].transaction() as c:
+        c.execute(text("DELETE FROM gb_identity.attempts"))
     binding=dict(owner_id=str(owner),strategy_id=saved["strategy_id"],
                  snapshot_hash=saved["snapshot_hash"],
                  engine_sha256=sha256(Path(engine.__file__).read_bytes()).hexdigest(),**scope)

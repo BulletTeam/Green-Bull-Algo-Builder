@@ -1853,6 +1853,9 @@ const quantSession=(()=>{
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot','labs/sheet/graph','labs/sheet/graph/xlsx','labs/sheet/model-iv',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/preview-workbook','labs/sheet/xlsx/export',
  ]);
+ if(typeof GB_LONG_BACKTEST_UI_ENABLED!=='undefined'&&GB_LONG_BACKTEST_UI_ENABLED===true){
+  for(const operation of ['capability','list','start','status','cancel','retry','summary','trade-page','chart'])postOperations.add('backtest/long/'+operation);
+ }
  const routeBase='/api/workspace/';
  async function request(path,body,signal){
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
@@ -3527,9 +3530,10 @@ def _hash(value):
     return "'sha256-"+base64.b64encode(sha256(value.encode("utf-8")).digest()).decode()+"'"
 
 
-@lru_cache(maxsize=1)
-def quant_lab_preview_document():
+@lru_cache(maxsize=2)
+def quant_lab_preview_document(long_backtest_test=False):
     """Assemble enabled native destinations against the canonical account and store."""
+    if type(long_backtest_test) is not bool:raise ValueError("invalid long Backtest browser test flag")
     template=(_ROOT/"index.html").read_text(encoding="utf-8")
     if template.count("@@CSS@@")!=1 or template.count("@@JS@@")!=1:
         raise RuntimeError("Original Quant Lab shell markers changed")
@@ -3543,6 +3547,7 @@ def quant_lab_preview_document():
     # Only integrated destinations are visible in the private preview.
     page_registry = {page: [key, label, icon] for _, pages in _QUANT_NAV_GROUPS
                      for page, key, label, icon in pages}
+    if long_backtest_test:js+="\nconst GB_LONG_BACKTEST_UI_ENABLED=true;"
     js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+builder_javascript(managed=True)+"\n"+HOME_JS
     # Context-only destination, intentionally excluded from the primary menu.
     page_registry["stock"] = ["Instrument", "Instrument Home", "stock"]
