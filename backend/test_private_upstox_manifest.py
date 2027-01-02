@@ -219,6 +219,11 @@ def exercise_private_manifest(pools,owner,stranger):
     with pool.workspace(stranger) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.upstox_active_minute_batches")).scalar_one()==0
 
+    # Exercise the separately source-discriminated typed input on actual
+    # full-session provider-exact archive rows before changing the route.
+    from test_private_backtest_typed_input import exercise_private_typed_history
+    exercise_private_typed_history(pool,reader,ingest,owner,account,binding)
+
     # Stale binding is rejected on re-opening a page even though its packet
     # was once present and immutable; no stale result can be published.
     with pool.workspace(owner) as c:
