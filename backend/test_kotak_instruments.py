@@ -162,3 +162,47 @@ class KotakIndexOptionTests(unittest.TestCase):
                 with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
                     kotak.read_strategy_contract_mappings(None,None,None,[{}],today=today)
                 fetch.assert_not_called()
+
+    def test_jan2_tick_review_exact_sources_and_unchanged_expiry_window(self):
+        from unittest.mock import patch
+        reviewed=dt.date(2027,1,2)
+        sources={
+            "NIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-nifty50",
+            "BANKNIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-banknifty",
+        }
+        for underlying,source in sources.items():
+            for offset in (0,1,2,3):
+                today=reviewed+dt.timedelta(days=offset)
+                for option in ("CE","PE"):
+                    identity=dict(provider="kotak",exchange="NSE",segment="FNO",
+                        underlying_symbol=underlying,option_type=option,expiry="2027-01-26",
+                        broker_price_precision=2,broker_tick_raw="5",
+                        master_day=today.isoformat(),execution_eligible=False)
+                    with self.subTest(underlying=underlying,today=today,option=option):
+                        checked=kotak.verify_nse_index_option_tick(
+                            dict(identity,tick_source="https://untrusted.example/tick"),
+                            today,limit_price="100.05")
+                        self.assertEqual(checked["tick_source"],source)
+                        self.assertEqual(checked["tick_reviewed"],"2027-01-02")
+                        self.assertEqual(checked["tick_size"],"0.05")
+                        self.assertTrue(checked["tick_size_verified"])
+                        self.assertFalse(checked["execution_eligible"])
+                        self.assertFalse(checked["live_orders_enabled"])
+                        for field,value in (("provider","upstox"),("exchange","BSE"),
+                                            ("segment","CASH"),("option_type","FUTIDX"),
+                                            ("underlying_symbol","FINNIFTY"),
+                                            ("master_day",(today-dt.timedelta(days=1)).isoformat())):
+                            with self.assertRaisesRegex(NeoError,"nse_option_tick_scope_unverified"):
+                                kotak.verify_nse_index_option_tick(dict(identity,**{field:value}),today)
+                        with self.assertRaisesRegex(NeoError,"kotak_limit_off_tick"):
+                            kotak.verify_nse_index_option_tick(identity,today,limit_price="100.03")
+                        with self.assertRaisesRegex(NeoError,"kotak_tick_broker_exchange_mismatch"):
+                            kotak.verify_nse_index_option_tick(dict(identity,broker_tick_raw="10"),today)
+        for offset in (-1,4):
+            today=reviewed+dt.timedelta(days=offset)
+            with patch.object(kotak,"fetch") as fetch:
+                with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
+                    kotak.verify_nse_index_option_tick({},today)
+                with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
+                    kotak.read_strategy_contract_mappings(None,None,None,[{}],today=today)
+                fetch.assert_not_called()
