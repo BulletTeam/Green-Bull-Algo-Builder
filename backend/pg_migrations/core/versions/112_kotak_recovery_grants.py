@@ -49,14 +49,16 @@ def upgrade():
         scope=owner
         if name=="kotak_recovery_grants":
             scope+=""" AND EXISTS(SELECT 1 FROM gb_private.strategy_runs r
-                WHERE (r.owner_id,r.run_id,r.strategy_id,r.strategy_revision)=
-                    (kotak_recovery_grants.owner_id,kotak_recovery_grants.run_id,
-                     kotak_recovery_grants.strategy_id,kotak_recovery_grants.strategy_revision)
+                WHERE r.owner_id=kotak_recovery_grants.owner_id
+                    AND r.run_id=kotak_recovery_grants.run_id
+                    AND r.strategy_id=kotak_recovery_grants.strategy_id
+                    AND r.strategy_revision=kotak_recovery_grants.strategy_revision
                     AND r.execution_mode='live' AND r.status='running' AND NOT r.stop_requested
                     AND r.snapshot->>'source'='live_supervisor'
                     AND r.snapshot->>'_certified_execution_provider'='kotak')
                 AND NOT EXISTS(SELECT 1 FROM gb_private.broker_run_attempts a
-                  WHERE (a.owner_id,a.run_id)=(kotak_recovery_grants.owner_id,kotak_recovery_grants.run_id))"""
+                  WHERE a.owner_id=kotak_recovery_grants.owner_id
+                    AND a.run_id=kotak_recovery_grants.run_id)"""
         op.execute(f"CREATE POLICY owner_insert ON {table} FOR INSERT TO gb_core_runtime WITH CHECK ({scope})")
 
 
