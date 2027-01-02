@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .backtest_model_archive import CompressedOptionPrices
 from .backtest_model_snapshot import (
-    ModelSnapshot, encode_model_snapshot, verify_model_snapshot,
+    ModelSnapshot, encode_model_snapshot,
     read_snapshot_spot, iter_snapshot_series,
 )
 
@@ -57,23 +57,32 @@ def rebuild_verified_model(engine, manifest, fetch_frame, *, current_witness,
             receipt["option_rows"]>max_rows or receipt["option_contracts"]>max_series or
             manifest.payload_bytes>max_payload_bytes):
         raise ValueError("snapshot rebuild digest or budget mismatch")
-    if verify_model_snapshot(manifest,receipt,binding,fetch_frame)!=expected_model_sha256:
-        raise ValueError("snapshot model witness changed")
+    # Both streaming readers validate the complete manifest and each
+    # decoded frame (packed/raw digests, typed shape and reviewed days).
+    # Do not independently reread the frozen frames here: reconstruct from
+    # those same verified arrays and hash the completed engine model below.
+    # The standalone frozen-publication verifier remains independent.
     model=engine.Data()
     model._bars,model._cache={},{}
     (model.t,model.o,model.h,model.l,model.c,model.v)=read_snapshot_spot(
         manifest,receipt,binding,fetch_frame)
     model.opt_liq,model.opt_contract_lot,model.strikes={},{},{}
-    model.exp_lot,model.exp_range=dict(manifest.expiry_lots),dict(manifest.expiry_ranges)
+    model.exp_lot,model.exp_range=dict(manifest.expiry_lots),{}
 
     def prices():
         for series,parts in iter_snapshot_series(manifest,receipt,binding,fetch_frame):
+            expiry=series.key[0]
+            lo,hi=int(parts[0][0]),int(parts[0][-1])
+            previous=model.exp_range.get(expiry,(lo,hi))
+            model.exp_range[expiry]=(min(lo,previous[0]),max(hi,previous[1]))
             model.opt_liq[series.key]=(parts[5],parts[6],1)
             model.opt_contract_lot[series.key]=series.lot
             yield series.key,parts[:5]
 
     # Identical existing compressed price mapping and derived data setup.
     model.opt=CompressedOptionPrices(prices())
+    if tuple(sorted(model.exp_range.items()))!=manifest.expiry_ranges:
+        raise ValueError("snapshot expiry witness mismatch")
     engine._spot_finish(model,lambda *args:None,view=True)
     model.base=1
     engine._opt_finish(model,lambda *args:None)

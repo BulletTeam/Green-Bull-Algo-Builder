@@ -4,6 +4,8 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - 'backend/pg_long_wide_worker_measurement.py'
+      - 'backend/pg_long_wide_warm_rebuild.py'
+      - 'backend/gb_backend/strategy/backtest_model_rebuild.py'
       - '.github/workflows/wide-732-worker-measurement.yml'
 
 permissions:
@@ -11,7 +13,7 @@ permissions:
 
 jobs:
   wide-732-worker-measurement:
-    if: github.repository == 'BulletTeam/Green-Bull-Algo-Builder' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'review/wide-732-worker-measurement-20270102'
+    if: github.repository == 'BulletTeam/Green-Bull-Algo-Builder' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'review/wide-732-worker-measurement-20270102' || github.event.pull_request.head.ref == 'review/verified-model-wide-warm-20270102')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -59,6 +61,9 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_ACTIONS" = true
+          if test "$GITHUB_HEAD_REF" = review/verified-model-wide-warm-20270102; then
+            export GB_LONG_WORKER_WARM_REBUILD=approved-wide-732d
+          fi
           export LC_ALL=C
           unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
           test -z "$(ss -H -ltn 'sport = :5433')"

@@ -313,7 +313,7 @@ def _measure_job(workspace,owner,run_id,bootstrap,local_dir,core_dir,admin):
     evidence["local_disk_growth_bytes"]=max(evidence["local_physical_peak_growth"],evidence["local_free_peak_growth"])
     evidence["core_disk_growth_bytes"]=max(evidence["core_physical_peak_growth"],
         evidence["core_free_peak_growth"],db_growth+wal_bytes)
-    return evidence
+    return evidence,lease
 
 def _actual_counts(reader):
     from sqlalchemy import text
@@ -497,7 +497,7 @@ def _exercise(pools,market,core,cluster,pw,temp,core_dir):
     else:
         benchmark.marker("worker_host_probe",unix_socket=True,cgroup_capacity_available=True,
                          sample=asdict(sample))
-    evidence=_measure_job(workspace,owner,run,bootstrap,Path(temp),Path(core_dir),market)
+    evidence,completed_lease=_measure_job(workspace,owner,run,bootstrap,Path(temp),Path(core_dir),market)
     assert evidence["model_sha256"]==oracle["model_sha256"]
     verify_start=time.monotonic()
     assert _sql_verify(pools["reader"],policy,evidence,expected_value,content)==evidence["dataset_sha256"]
@@ -516,6 +516,9 @@ def _exercise(pools,market,core,cluster,pw,temp,core_dir):
         policy=policy.receipt(),evidence=evidence,verified=verified,
         independent_verification_seconds=time.monotonic()-verify_start,
         production_capacity_approved=False,fixture_synthetic=True)
+    if os.getenv("GB_LONG_WORKER_WARM_REBUILD")=="approved-wide-732d":
+        from pg_long_wide_warm_rebuild import measure_warm_pair
+        measure_warm_pair(workspace,completed_lease,bootstrap,Path(temp),Path(core_dir),market,oracle,evidence)
     # This policy is explicitly denied by capacity.admit even with an exact
     # completed synthetic profile. No dispatcher/public route is started here.
 
